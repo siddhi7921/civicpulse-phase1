@@ -1,35 +1,32 @@
-"""One-command entry point for the CivicPulse Phase 1 foundation checks."""
+"""Command-line entrypoint for monthly CivicPulse ingestion."""
 
+from __future__ import annotations
+
+import argparse
 import logging
 import sys
 from pathlib import Path
 
-# Support direct execution from a source checkout without installing the package.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
-
-from civicpulse import checks, loader, measures, warehouse
+from civicpulse import loader  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
 
-def main() -> int:
-    """Run each foundation readiness step and return a process exit code."""
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Load CivicPulse monthly docket CSV files")
+    parser.add_argument("--month", help="Load exactly one month in YYYY_MM format")
+    args = parser.parse_args(argv)
     if sys.version_info < (3, 11):
-        print("ERROR: CivicPulse requires Python 3.11 or higher.", file=sys.stderr)
+        parser.error("CivicPulse requires Python 3.11 or higher")
+    try:
+        results = loader.run(args.month)
+    except (ValueError, FileNotFoundError, AssertionError) as exc:
+        logging.error("Pipeline failed: %s", exc)
         return 1
-
-    print(f"CivicPulse foundation pipeline — Python {sys.version.split()[0]}")
-    steps = (
-        ("1/4: Raw docket loader", loader.run),
-        ("2/4: Data quality checks", checks.run),
-        ("3/4: DuckDB warehouse", warehouse.run),
-        ("4/4: Service measures", measures.run),
-    )
-    for label, run in steps:
-        print(f"\n{label}")
-        run()
-
-    print("\nAll foundation readiness steps completed.")
+    loaded = sum(result["rows_loaded"] for result in results)
+    aside = sum(result["rows_set_aside"] for result in results)
+    print(f"Completed {len(results)} monthly input(s): {loaded} loaded, {aside} set aside.")
     return 0
 
 

@@ -1,9 +1,10 @@
-duckdb>=1.1.0
-polars>=1.9.0
-pandas>=2.2.0
-pyarrow>=17.0.0
-pandera>=0.20.0
-streamlit>=1.39.0
-scikit-learn>=1.5.0
-lightgbm>=4.5.0
-pytest>=8.3.0
+# CivicPulse Phase 1 dependencies
+ duckdb>=1.1.0
+ polars>=1.9.0
+ pandas>=2.2.0
+ pyarrow>=17.0.0
+ pandera[pandas]>=0.20.0
+ streamlit>=1.39.0
+ scikit-learn>=1.5.0
+ lightgbm>=4.5.0
+ pytest>=8.3.0

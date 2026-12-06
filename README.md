@@ -1,59 +1,17 @@
 # CivicPulse Phase 1: Data Foundation and Service Analytics
 
-Week 1 foundation for service analytics built for **Vidarbha Urja Vitaran Limited**. This repository establishes a Python pipeline skeleton, data directory layout, readiness checks for the planned data and service-measure stages, and a minimal Streamlit dashboard placeholder. The current modules are stubs: they report readiness and do not yet ingest or analyze operational data.
+## Day 9 monthly ETL
 
-## Repository structure
+Install dependencies with `pip install -r requirements.txt`. Put source monthly CSVs in the ignored `data/raw/` directory, then run either:
 
-```text
-.
-├── data/
-│   ├── raw/          # Source dockets; data files are ignored, .gitkeep is tracked
-│   ├── staging/      # Intermediate Parquet data
-│   └── warehouse/    # DuckDB warehouse artifacts
-├── src/civicpulse/
-│   ├── checks.py     # Pandera schema and row-check readiness
-│   ├── dashboard.py  # Streamlit SLA analytics placeholder
-│   ├── loader.py     # Raw docket -> Parquet staging readiness
-│   ├── measures.py   # Feeder events and restoration SLA readiness
-│   └── warehouse.py  # DuckDB warehouse readiness
-├── tests/test_pipeline.py
-├── pipeline.py       # One-command readiness pipeline
-├── requirements.txt
-└── Dockerfile
-```
-
-## Local setup (Python 3.11+)
-
-From the repository root in Windows PowerShell:
-
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python --version
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+```bash
+python pipeline.py --month 2025_11
 python pipeline.py
 pytest
 ```
 
-If the `py -3.11` launcher is unavailable and `python` is already Python 3.11 or newer, create the environment with `python -m venv .venv` instead. Confirm `python --version` reports 3.11 or higher before installing dependencies. If PowerShell blocks activation, follow your machine's execution-policy guidance or invoke `.venv\Scripts\python.exe` directly.
+The loader hashes exact source bytes, immediately drops `CONSUMER_NAME` and `CONTACT`, normalizes and validates rows, applies deterministic duplicate resolution, writes sanitized Parquet to `data/staging/`, and persists the staging, rejects, and run audit tables in `data/warehouse/civicpulse.duckdb`. Byte-identical `(month_key, checksum)` reruns are logged as `NO_OP`. Every successful run enforces `rows_read = rows_loaded + rows_set_aside`.
 
-The pipeline prints each readiness step and returns exit code 0 on success. Its warehouse step imports DuckDB and ensures `data/warehouse` exists. The pytest suite checks the supported Python version and that the pipeline returns 0.
+The recognized subdivisions and any additional category vocabularies are not enumerated in the supplied specification. To enable strict subdivision validation, provide the confirmed names as `CIVICPULSE_SUBDIVISIONS` (comma-separated); add approved nature names with `CIVICPULSE_CATEGORIES`. No unconfirmed subdivision or category mapping is assumed. The Day 9 loader initializes the documented warehouse schema; downstream fact/dimension population is outside this single-month loader scope.
 
-## Docker
-
-Build and run the pipeline from the repository root:
-
-```powershell
-docker build -t civicpulse-phase1 .
-docker run --rm civicpulse-phase1
-```
-
-## Git branching and pull request workflow
-
-1. Start from the up-to-date `main` branch: `git switch main` and `git pull origin main`.
-2. Create a focused feature branch, for example: `git switch -c feat/your-change`.
-3. Make and test your changes with `python pipeline.py` and `pytest`.
-4. Stage and commit the work: `git add .` and `git commit -m "feat: describe your change"`.
-5. Push the branch: `git push -u origin feat/your-change`.
-6. Open a pull request against `main`, describe the change and test results, and request review. Merge after required checks and approvals pass.
+Raw source CSVs and generated Parquet/database files must remain local and are gitignored.
