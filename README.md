@@ -22,6 +22,19 @@ Week 1 foundation for service analytics built for **Vidarbha Urja Vitaran Limite
 └── Dockerfile
 ```
 
+
+## Team Allocation
+
+The CivicPulse Phase 1 project is divided into five roles across the team.
+
+| Role | Responsibilities | Owner |
+|---|---|---|
+| 1. Loader | Raw monthly ingestion, PII stripping, and Parquet staging | Siddhinath |
+| 2. Checks | Pandera schema validation and row-check reason codes | Manali |
+| 3. Warehouse | DuckDB fact tables, dimension tables, daily tables, and idempotency | Siddhinath |
+| 4. Measures | Feeder-fault grouping, urban vs. rural SLA logic, median/p90, and backlog metrics | Harshini |
+| 5. Dashboard & Report | Streamlit application and management findings report | Piyush |
+
 ## Local setup (Python 3.11+)
 
 From the repository root in Windows PowerShell:
