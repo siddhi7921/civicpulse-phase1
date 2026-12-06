@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+
+data/raw/*.csv
+data/raw/*.xlsx
+data/raw/*.parquet
+data/staging/*.parquet
+data/warehouse/*.duckdb*
