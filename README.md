@@ -57,3 +57,15 @@ docker run --rm civicpulse-phase1
 4. Stage and commit the work: `git add .` and `git commit -m "feat: describe your change"`.
 5. Push the branch: `git push -u origin feat/your-change`.
 6. Open a pull request against `main`, describe the change and test results, and request review. Merge after required checks and approvals pass.
+
+
+
+## **Team Role Allocation**
+
+| Role               | Responsibilities                                                        | Assigned Member |
+| ------------------ | ----------------------------------------------------------------------- | --------------- |
+| Loader             | Raw monthly ingestion, PII stripping, Parquet staging                   | Siddhinath      |
+| Checks             | Pandera schema validation, row-check reason codes                       | Manali          |
+| Warehouse          | DuckDB fact, dimension, daily tables, idempotency                       | Siddhinath      |
+| Measures           | Feeder-fault grouping, urban vs. rural SLA, median/p90, backlog metrics | Harshini        |
+| Dashboard & Report | Live Streamlit app, management findings report                          | Piyush          |
