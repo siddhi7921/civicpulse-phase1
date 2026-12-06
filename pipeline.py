@@ -21,8 +21,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("CivicPulse requires Python 3.11 or higher")
     try:
         results = loader.run(args.month)
-    except (ValueError, FileNotFoundError, AssertionError) as exc:
-        logging.error("Pipeline failed: %s", exc)
+    except Exception as exc:
+        # Do not print exception payloads: failures may originate in parsers or
+        # third-party validators. They must never echo raw source row contents.
+        logging.error("Pipeline failed (%s). No source row values were logged.", type(exc).__name__)
         return 1
     loaded = sum(result["rows_loaded"] for result in results)
     aside = sum(result["rows_set_aside"] for result in results)

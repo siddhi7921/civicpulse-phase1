@@ -95,7 +95,12 @@ def replace_month(database_path: str | Path, month_key: int,
     try:
         connection.execute("BEGIN TRANSACTION")
         connection.execute("DELETE FROM raw_dockets_stage WHERE month_key=?", [month_key])
-        connection.execute("DELETE FROM rejects_dockets WHERE source_file=?", [source_file])
+        # Remove rejects from prior versions of the same reporting month, even if
+        # the caller's filename changed; run history is retained for audit.
+        connection.execute("""DELETE FROM rejects_dockets
+            WHERE source_file=? OR file_checksum IN (
+                SELECT file_checksum FROM etl_run_log WHERE month_key=?
+            )""", [source_file, month_key])
         if not stage.empty:
             connection.register("incoming_stage", stage)
             connection.execute("INSERT INTO raw_dockets_stage SELECT * FROM incoming_stage")
