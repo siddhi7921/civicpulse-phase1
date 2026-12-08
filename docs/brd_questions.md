@@ -1,31 +1,26 @@
 # CivicPulse Phase 1 — Pending Client Clarifications
 
-After reviewing the CivicPulse Phase 1 Business Requirements Document, including its acceptance criteria and supporting design notes, several points require clarification before implementation.
+The project specification identifies the following business rules and integration details as pending client confirmation. Please advise on each item so the corresponding configuration and implementation can be finalized.
 
-## 1. Notifications
+## Business rules
 
-- Are notifications required in Phase 1?
-- If yes, which events should trigger notifications, and through which channels?
+1. **Batch-closure timestamps:** For batch-closed dockets, should restoration time be based on each docket's `CLOSED_AT` value or on a shift-end cutoff? Please specify the applicable rule and cutoff if the latter.
+2. **Feeder events with blank feeder IDs:** The agreed 30-minute rolling-window grouping applies to dockets with a nonblank feeder. How should eligible no-supply dockets with a blank `FEEDER` be treated—left ungrouped, grouped using another key, or handled another way?
+3. **Feeder-event restoration threshold:** What exact proportion of an event's dockets must be closed for the event to count as restored? The specification gives a configurable example of 80%, pending confirmation. Please also confirm how the restoration timestamp should be derived once the threshold is met.
+4. **Urban/rural classification:** What mapping should determine the applicable urban or rural SLA for the three mixed subdivisions and for agricultural (`AG`) consumers? Please provide the approved classification rule or mapping table.
+5. **August 2026 timestamp/schema anomaly:** What source-specific normalization rule should be applied to the `2026_08` file? Please confirm the expected timestamp/schema interpretation, including any timezone assumption if applicable.
 
-## 2. User Roles and Permissions
+## Planned-shutdown schedule integration
 
-- Does the application require user authentication or role-based access control?
-- If yes, what roles and permissions should be supported?
+6. **Schedule input:** Planned-shutdown dockets must be flagged and excluded from the SLA compliance numerator and denominator. Please confirm the schedule file's expected format, delivery/location, required fields (including feeder and start/end timestamps), timezone, and whether a sample or authoritative file will be provided for Phase 1.
 
-## 3. Data Validation
+## Scope confirmations not defined in the specification
 
-- When a record fails multiple validation checks, should the system assign one primary rejection reason while retaining additional diagnostic information?
+7. **Notifications:** Notifications and their delivery channels are not defined in the Phase 1 requirements. Are they out of scope, or should notifications be implemented? If required, please identify the triggering events and channels.
+8. **Authentication and access control:** User authentication and role-based permissions are not defined. Is the dashboard intended to be restricted? If so, please specify the required roles and permissions.
+9. **Operational error handling:** The specification requires ETL run logging and quarantine of invalid rows. Are additional retry/recovery behavior or user-facing error messages required for Phase 1?
 
-## 4. Error Handling
+## Already specified; no clarification requested
 
-- Are additional retry, recovery, or user-facing error-handling mechanisms expected beyond the ETL audit logging and quarantine processes already specified?
+For records failing multiple checks, the design specifies one deterministic primary reason code per set-aside row, with non-PII diagnostic details retained separately where applicable. No further decision is needed unless the client wants to change that rule.
 
-## 5. Outstanding Business Rules
-
-- What threshold should determine feeder-event restoration?
-- How should dockets with blank feeder IDs be handled?
-- What mapping rule should apply to mixed urban/rural areas and agricultural consumers?
-- How should the August 2026 timestamp/schema anomaly be treated?
-- Should planned-shutdown schedules be included in Phase 1 data ingestion?
-
-Please confirm these items when available. The clarifications will help ensure the implementation meets the intended business requirements and acceptance criteria.
