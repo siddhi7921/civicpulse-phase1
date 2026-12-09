@@ -2,20 +2,22 @@
 
 ## BRD personal data fields checked
 
-The repository's BRD-derived `docs/project_spec.md` explicitly identifies `CONSUMER_NAME` and `CONTACT` as personal data that must be dropped immediately during ingestion. It lists `DOCKET_NO` as the non-PII complaint reference/key, not as consumer identity. The loader also strips common personal-field aliases not enumerated in that BRD: `ADDRESS`, `CONSUMER_ADDRESS`, `PHONE`, `PHONE_NUMBER`, `MOBILE`, `MOBILE_NUMBER`, `EMAIL`, `EMAIL_ADDRESS`, `CUSTOMER_NAME`, `CUSTOMER_ADDRESS`, `CUSTOMER_ID`, and `CONSUMER_ID`.
+The BRD-derived `docs/project_spec.md` explicitly lists `CONSUMER_NAME` and `CONTACT` as PII. It defines `DOCKET_NO` as the complaint reference/key, not as consumer identity. The loader additionally strips common personal-data aliases: `ADDRESS`, `CONSUMER_ADDRESS`, `PHONE`, `PHONE_NUMBER`, `MOBILE`, `MOBILE_NUMBER`, `EMAIL`, `EMAIL_ADDRESS`, `CUSTOMER_NAME`, `CUSTOMER_ADDRESS`, `CUSTOMER_ID`, and `CONSUMER_ID`.
 
 ## Repository, DuckDB, and dashboard search results
 
-Searches cover `docs/`, `src/`, `sql/`, `scripts/`, `tests/`, README, dashboard source, and runtime DuckDB schemas/values. Field-name hits in source are intentional: the BRD documents the exclusions, and `src/civicpulse/loader.py` holds the deny-list and removes those fields while normalizing each CSV header, before validation, staging, reject payload serialization, or warehouse writes. Source fixtures in tests use generated fake PII exclusively in temporary raw CSVs to test this boundary.
+Source inspection found intentional field-name references in the BRD/design documentation, the loader exclusion list, and test fixtures used to exercise the PII boundary. These are policy/exclusion references and synthetic test inputs, not production consumer records. The test fixture writes its synthetic values only into temporary raw CSVs during test execution.
 
-The persistent DuckDB schema consists of `raw_dockets_stage`, `rejects_dockets`, `etl_run_log`, dimensions (`dim_subdivision`, `dim_category`, `dim_calendar`), facts (`fact_dockets`, `fact_feeder_events`), `daily_service_summary`, and the two dimension views (`dim_geography`, `dim_fault_category`). The automated integration test checks every table/view column via `PRAGMA table_info`, scans textual values in every table/view for fixture name, phone, and address values, and checks dashboard/SQL source for PII fields and values. The dashboard imports canonical KPI functions and does not select source personal fields. The only test fixture location containing fake personal values at runtime is the temporary `data/raw`-style test input; output tables and dashboard/SQL files contain none.
+The loader normalizes CSV header names and removes denied personal-data columns before row validation, staging, reject serialization, or warehouse writes. Its reject payload uses only the sanitized row mapping. The inspected SQL schemas and dashboard code do not select or persist consumer names, contacts, addresses, phone numbers, or email addresses. Runtime table/view column and value checks are implemented in `tests/test_pii_and_one_command_rebuild.py`; they cover staging, rejects, audit, dimensions, facts, daily summary, and geography/category views.
 
 ## One-command clean rebuild check
 
-The exact clean-rebuild command exercised by `tests/test_pii_and_one_command_rebuild.py` is:
+The repository command is:
 
 ```bash
-python pipeline.py --raw-dir <temporary-raw-dir> --database <temporary-warehouse>/civicpulse.duckdb
+python pipeline.py
 ```
 
-The test deletes the target database before invoking the command. It asserts a successful exit, successful ETL accounting, populated staging/reject/audit and all dimension, fact, and daily tables, zero personal columns/fixture values in persisted tables and views, and no PII in dashboard or SQL source. In normal use, the same end-to-end rebuild is `python pipeline.py` from repository root, using `data/raw/` and `data/warehouse/civicpulse.duckdb`. An empty raw directory builds an empty schema cleanly, with no sample-data fallback.
+It discovers CSVs under `data/raw/`, uses the loader to sanitize and load them, and refreshes the documented SQL warehouse tables. When `data/raw/` is empty it builds the empty warehouse schema rather than synthesizing sample consumer data. The integration test exercises the same pipeline entry point with a temporary raw CSV and a new temporary DuckDB file, then checks expected tables, successful row accounting, and absence of PII columns and synthetic PII values in persisted tables/views.
+
+**Execution status:** This note records the repository implementation and automated verification coverage. A fresh terminal run deleting `data/warehouse/*.duckdb*`, then running `python pipeline.py` and `pytest -v`, was not performed as part of this source inspection; do not treat a live clean-database run as confirmed until those commands complete successfully.
