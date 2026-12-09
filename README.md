@@ -15,7 +15,7 @@ Week 1 foundation for service analytics built for **Vidarbha Urja Vitaran Limite
 │   ├── measures.py       # Single-source-of-truth KPI functions
 │   └── warehouse.py
 ├── tests/
-├── pipeline.py
+├── pipeline.py           # One-command end-to-end rebuild
 └── requirements.txt
 ```
 
@@ -29,9 +29,13 @@ python pipeline.py
 pytest -v
 ```
 
+`python pipeline.py` loads all `*.csv` files in `data/raw/` in filename order, writes sanitized staging/reject/audit data, and refreshes the documented SQL tables. If no raw CSVs are present, it builds an empty warehouse rather than introducing sample consumer data. For an alternate data directory or DuckDB destination, use `python pipeline.py --raw-dir PATH --database PATH`.
+
+See [the PII boundary and clean rebuild verification note](docs/pii_and_rebuild_check.md) for the BRD fields checked and test coverage.
+
 ## Canonical KPI measures
 
-All report and dashboard KPI definitions are in `src/civicpulse/measures.py`. Resolution duration uses **hours**, consistent with `fact_dockets` and `docs/design.md`. `get_share_closed_within_allowed_time` returns a proportion from 0.0 to 1.0 (multiply by 100 for display as a percentage). All five metrics accept `start_date`, `end_date`, `category`, `area`, and `subdivision` filters.
+All report and dashboard KPI definitions are in `src/civicpulse/measures.py`. Resolution duration uses **hours**, consistent with `fact_dockets` and `docs/design.md`. `get_share_closed_within_allowed_time` returns a proportion from 0.0 to 1.0; multiply by 100 for display as a percentage. All five metrics accept `start_date`, `end_date`, `category`, `area`, and `subdivision` filters.
 
 | Function | Definition |
 |---|---|
@@ -79,7 +83,7 @@ The loader runs the same SQL in dependency order after each successful monthly l
 
 ## Loading docket data
 
-PII columns `CONSUMER_NAME` and `CONTACT` are stripped immediately after source read and before sanitized staging and `rejects_dockets`.
+PII columns are stripped immediately after source read and before sanitized staging and `rejects_dockets`.
 
 ```bash
 python -m civicpulse.loader --file data/raw/2025-01.csv

@@ -7,6 +7,7 @@ import csv
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import datetime
@@ -16,7 +17,15 @@ from typing import Callable, Mapping, Sequence
 from civicpulse import warehouse
 
 logger = logging.getLogger(__name__)
-PII_COLUMNS = {"CONSUMER_NAME", "CONTACT"}
+# Explicit BRD fields plus common address/contact aliases: remove these before
+# any validation, reject serialization, or warehouse write. DOCKET_NO remains
+# the non-PII docket key specified by the schema/design contract.
+PII_COLUMNS = {
+    "CONSUMER_NAME", "CONTACT", "ADDRESS", "CONSUMER_ADDRESS",
+    "PHONE", "PHONE_NUMBER", "MOBILE", "MOBILE_NUMBER", "EMAIL",
+    "EMAIL_ADDRESS", "CUSTOMER_NAME", "CUSTOMER_ADDRESS", "CUSTOMER_ID",
+    "CONSUMER_ID",
+}
 Validator = Callable[[Mapping[str, str]], str | None]
 
 
@@ -39,12 +48,15 @@ def _timestamp(value: str | None) -> datetime | None:
 
 
 def _normalize_header_row(raw: Mapping[str | None, str | None]) -> dict[str, str]:
-    """Normalize headers, map known feeder alias, and drop PII immediately."""
-    normalized = {str(key or "").strip().upper(): str(value or "") for key, value in raw.items()}
-    sanitized = {key: value for key, value in normalized.items() if key not in PII_COLUMNS}
-    if "FEEDER_ID" not in sanitized and "FEEDER" in sanitized:
-        sanitized["FEEDER_ID"] = sanitized.pop("FEEDER")
-    return sanitized
+    """Normalize headers and drop every prohibited personal field immediately."""
+    normalized: dict[str, str] = {}
+    for key, value in raw.items():
+        header = re.sub(r"[\s-]+", "_", str(key or "").strip().upper())
+        if header not in PII_COLUMNS:
+            normalized[header] = str(value or "")
+    if "FEEDER_ID" not in normalized and "FEEDER" in normalized:
+        normalized["FEEDER_ID"] = normalized.pop("FEEDER")
+    return normalized
 
 
 def _default_reason(row: Mapping[str, str]) -> str | None:
@@ -77,7 +89,7 @@ def _insert_reject(
     connection, *, run_id: uuid.UUID, source_file: str, checksum: str, row_number: int,
     row: Mapping[str, str], reason: str, rejected_at: datetime,
 ) -> None:
-    # `row` is already allow-listed and PII-free; never serialize the original source row.
+    # The row mapping has already been PII-stripped; never serialize raw input.
     raw_payload = json.dumps(row, ensure_ascii=False, sort_keys=True)
     reject_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{checksum}:{row_number}:{reason}")
     connection.execute(
@@ -117,7 +129,7 @@ def load_month(
     database_path: str | Path | None = None,
     validator: Validator | None = None,
 ) -> dict[str, object]:
-    """Sanitize and load one CSV, refresh SQL warehouse tables, and audit the execution."""
+    """Sanitize and load one CSV, refresh SQL tables, and audit the execution."""
     path = Path(file_path)
     run_id = uuid.uuid4()
     started = datetime.now()
@@ -133,7 +145,7 @@ def load_month(
         reader = csv.DictReader(raw_bytes.decode("utf-8-sig").splitlines())
         if reader.fieldnames is None:
             raise ValueError("CSV is missing a header row")
-        if len({name.strip().upper() for name in reader.fieldnames}) != len(reader.fieldnames):
+        if len({re.sub(r"[\s-]+", "_", name.strip().upper()) for name in reader.fieldnames}) != len(reader.fieldnames):
             raise ValueError("CSV contains duplicate column names")
         source_rows = [_normalize_header_row(row) for row in reader]
         rows_read = len(source_rows)
@@ -231,7 +243,7 @@ def load_batch(files: Sequence[str | Path], database_path: str | Path | None = N
 
 
 def run() -> None:
-    logger.info("Loader: single-month and batch CSV ingestion available via python -m civicpulse.loader.")
+    logger.info("Loader: use python pipeline.py for a complete one-command warehouse rebuild.")
 
 
 def _ordered_files(input_dir: Path, order: str, custom_order: Sequence[str] | None) -> list[Path]:
