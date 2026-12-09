@@ -167,6 +167,24 @@ def connect(database_path: str | Path | None = None) -> duckdb.DuckDBPyConnectio
     return connection
 
 
+def replace_active_success_log(connection, source_file: str, month_key: int | None) -> None:
+    """Keep one active SUCCESS audit row for a month while retaining failed attempts.
+
+    This is called inside the same transaction as the successful load, so a failed
+    reload rolls back the replacement and leaves the previous success intact.
+    """
+    if month_key is None:
+        connection.execute(
+            "DELETE FROM etl_run_log WHERE status = 'SUCCESS' AND source_file = ?",
+            [source_file],
+        )
+    else:
+        connection.execute(
+            "DELETE FROM etl_run_log WHERE status = 'SUCCESS' AND (month_key = ? OR source_file = ?)",
+            [month_key, source_file],
+        )
+
+
 def initialize_warehouse(database_path: str | Path | None = None) -> Path:
     """Initialize the idempotent warehouse schema and return its database path."""
     path = Path(database_path) if database_path is not None else DEFAULT_DATABASE

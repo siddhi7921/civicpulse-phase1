@@ -7,7 +7,6 @@ import csv
 import hashlib
 import json
 import logging
-import sys
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -40,9 +39,12 @@ def _timestamp(value: str | None) -> datetime | None:
 
 
 def _normalize_header_row(raw: Mapping[str | None, str | None]) -> dict[str, str]:
-    """Normalize header names and discard prohibited PII before row checks."""
+    """Normalize headers, map known feeder alias, and drop PII immediately."""
     normalized = {str(key or "").strip().upper(): str(value or "") for key, value in raw.items()}
-    return {key: value for key, value in normalized.items() if key not in PII_COLUMNS}
+    sanitized = {key: value for key, value in normalized.items() if key not in PII_COLUMNS}
+    if "FEEDER_ID" not in sanitized and "FEEDER" in sanitized:
+        sanitized["FEEDER_ID"] = sanitized.pop("FEEDER")
+    return sanitized
 
 
 def _default_reason(row: Mapping[str, str]) -> str | None:
@@ -135,6 +137,8 @@ def _insert_reject(
     )
 
 
+# Within a docket key, the greatest closure/log timestamp wins. A byte checksum
+# breaks timestamp ties, making cross-file overlap independent of load order.
 UPSERT_STAGE_SQL = """
 INSERT INTO raw_dockets_stage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (docket_id) DO UPDATE SET
@@ -177,12 +181,7 @@ def load_month(
     database_path: str | Path | None = None,
     validator: Validator | None = None,
 ) -> dict[str, object]:
-    """Load one CSV, quarantine every invalid row, and audit the execution.
-
-    ``validator`` is the Checks-role hook: return a standardized reason code for a
-    failing sanitized source row, or ``None`` for no additional failure. Repeated
-    docket IDs are upserted, with the newest closure/log event winning deterministically.
-    """
+    """Load one CSV, quarantine every invalid row, and audit the execution."""
     path = Path(file_path)
     run_id = uuid.uuid4()
     started = datetime.now()
@@ -252,6 +251,9 @@ def load_month(
         if rows_read != rows_loaded + rows_set_aside:
             raise AssertionError("row accounting invariant failed")
         finished = datetime.now()
+        # Replace only the previous active success for this month; failed attempts
+        # remain in the audit history. Both operations commit atomically.
+        warehouse.replace_active_success_log(connection, source_file, month_key)
         connection.execute(
             """INSERT INTO etl_run_log
             (run_id, source_file, month_key, file_checksum, started_at, finished_at,
@@ -310,22 +312,49 @@ def run() -> None:
     logger.info("Loader: single-month and batch CSV ingestion available via python -m civicpulse.loader.")
 
 
+def _ordered_files(input_dir: Path, order: str, custom_order: Sequence[str] | None) -> list[Path]:
+    files = sorted(input_dir.glob("*.csv"), key=lambda item: item.name)
+    if order == "reverse":
+        files.reverse()
+    elif order == "custom":
+        if not custom_order:
+            raise ValueError("--order custom requires --custom-order with CSV names in load order")
+        by_name = {path.name: path for path in files}
+        requested = [Path(value).name for value in custom_order]
+        if len(set(requested)) != len(requested) or set(requested) != set(by_name):
+            raise ValueError("--custom-order must list every CSV basename exactly once")
+        files = [by_name[name] for name in requested]
+    return files
+
+
 def main(argv: list[str] | None = None) -> int:
-    """CLI supporting one file or all monthly CSVs in a directory."""
+    """CLI supporting one file or ordered monthly batches."""
     parser = argparse.ArgumentParser(description="Load CivicPulse monthly docket CSV files")
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--file", help="load one monthly CSV")
-    selection.add_argument("--input-dir", help="load every *.csv in this directory")
+    selection.add_argument("--input-dir", help="load monthly CSVs from this directory")
     selection.add_argument("--all-months", action="store_true", help="load all CSV files from data/raw")
     parser.add_argument("--database", help="DuckDB path (defaults to data/warehouse/civicpulse.duckdb)")
+    parser.add_argument("--order", choices=("forward", "reverse", "custom"), default="forward")
+    parser.add_argument("--custom-order", nargs="+", help="CSV basenames, in desired order, for --order custom")
+    parser.add_argument("--limit", type=int, help="load at most the first N files after ordering")
     args = parser.parse_args(argv)
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be a positive integer")
     if args.file:
+        if args.limit is not None or args.order != "forward" or args.custom_order:
+            parser.error("--limit/--order options apply only to batch loads")
         files = [Path(args.file)]
     else:
         input_dir = Path(args.input_dir) if args.input_dir else Path(__file__).resolve().parents[2] / "data" / "raw"
-        files = sorted(input_dir.glob("*.csv"), key=lambda item: item.name)
+        try:
+            files = _ordered_files(input_dir, args.order, args.custom_order)
+        except ValueError as exc:
+            parser.error(str(exc))
         if not files:
             parser.error(f"no monthly CSV files found in {input_dir}")
+        if args.limit is not None:
+            files = files[:args.limit]
     results = load_batch(files, args.database)
     print(json.dumps(results, sort_keys=True))
     return 1 if any(result["status"] == "FAILED" for result in results) else 0
