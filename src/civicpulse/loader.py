@@ -1,10 +1,283 @@
-"""Raw docket ingestion readiness checks."""
+"""Single-month CSV ingestion into the PII-free DuckDB warehouse."""
 
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
 import logging
+import sys
+import time
+import uuid
+from datetime import date, datetime, time as datetime_time, timedelta
+from pathlib import Path
+from typing import Callable, Mapping
+
+from civicpulse import warehouse
 
 logger = logging.getLogger(__name__)
+PII_COLUMNS = {"CONSUMER_NAME", "CONTACT"}
+Validator = Callable[[Mapping[str, str]], str | None]
 
 
-def run() -> None:
-    """Log readiness for raw docket ingestion into Parquet staging."""
-    logger.info("Loader: raw dockets -> Parquet staging readiness (stub).")
+def _timestamp(value: str | None) -> datetime | None:
+    """Parse common ISO and day-first source timestamp formats without guessing."""
+    if value is None or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        # DuckDB TIMESTAMP is timezone-naive; source timezone policy is unresolved.
+        return parsed.replace(tzinfo=None)
+    except ValueError:
+        pass
+    for pattern in ("%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M"):
+        try:
+            return datetime.strptime(text, pattern)
+        except ValueError:
+            continue
+    return None
+
+
+def _normalize_header_row(raw: Mapping[str | None, str | None]) -> dict[str, str]:
+    """Normalize header names and discard prohibited PII before row checks."""
+    normalized = {str(key or "").strip().upper(): str(value or "") for key, value in raw.items()}
+    return {key: value for key, value in normalized.items() if key not in PII_COLUMNS}
+
+
+def _default_reason(row: Mapping[str, str]) -> str | None:
+    """Apply deterministic built-in checks; custom Checks-role validation may follow."""
+    docket = row.get("DOCKET_NO", "").strip()
+    if not docket:
+        return "ERR_MISSING_DOCKET_ID"
+    logged = _timestamp(row.get("LOGGED_AT"))
+    if logged is None:
+        return "ERR_INVALID_TIMESTAMP"
+    closed_text = row.get("CLOSED_AT", "").strip()
+    closed = _timestamp(closed_text)
+    if closed_text and closed is None:
+        return "ERR_INVALID_TIMESTAMP"
+    if closed is not None and closed < logged:
+        return "ERR_CLOSED_BEFORE_LOGGED"
+    nature = row.get("NATURE", "").strip()
+    if not nature:
+        return "ERR_UNKNOWN_CATEGORY"
+    if "TEST" in nature.upper():
+        return "EXCL_TEST_RECORD"
+    if row.get("STATUS", "").strip().upper() not in {"OPEN", "CLOSED", "PENDING"}:
+        return "ERR_INVALID_STATUS"
+    return None
+
+
+def _month_key(value: datetime | None) -> int | None:
+    return value.year * 100 + value.month if value else None
+
+
+def _ensure_calendar(connection, logged_at: datetime) -> int:
+    calendar_date = logged_at.date()
+    date_key = int(calendar_date.strftime("%Y%m%d"))
+    week_ending = calendar_date + timedelta(days=(6 - calendar_date.weekday()) % 7)
+    connection.execute(
+        "INSERT INTO dim_calendar VALUES (?, ?, ?, ?, ?) ON CONFLICT (date_key) DO NOTHING",
+        [date_key, calendar_date, calendar_date.year, calendar_date.month, week_ending],
+    )
+    return date_key
+
+
+def _dimension_key(connection, table: str, key_column: str, name_column: str, value: str) -> int:
+    found = connection.execute(
+        f"SELECT {key_column} FROM {table} WHERE {name_column} = ?", [value]
+    ).fetchone()
+    if found:
+        return int(found[0])
+    next_key = int(connection.execute(f"SELECT COALESCE(MAX({key_column}), 0) + 1 FROM {table}").fetchone()[0])
+    if table == "dim_subdivision":
+        connection.execute(
+            "INSERT INTO dim_subdivision VALUES (?, ?, 'MIXED', TRUE, DATE '1900-01-01', NULL)",
+            [next_key, value],
+        )
+    else:
+        connection.execute(
+            "INSERT INTO dim_category VALUES (?, ?, TRUE, NULL, NULL, NULL, DATE '1900-01-01', NULL)",
+            [next_key, value],
+        )
+    return next_key
+
+
+def _insert_reject(
+    connection, *, run_id: uuid.UUID, source_file: str, checksum: str, row_number: int,
+    row: Mapping[str, str], reason: str, rejected_at: datetime,
+) -> None:
+    # The payload is the original row's allow-listed, non-PII fields. Never serialize
+    # CONSUMER_NAME or CONTACT, even when the row is quarantined.
+    raw_payload = json.dumps(row, ensure_ascii=False, sort_keys=True)
+    logged = _timestamp(row.get("LOGGED_AT"))
+    reject_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{checksum}:{row_number}:{reason}")
+    connection.execute(
+        """INSERT INTO rejects_dockets
+        (reject_id, run_id, source_file, source_row_number, file_checksum, docket_id,
+         logged_at, nature, subdivision, status, mode, feeder_id, reason_code,
+         reason_detail, raw_payload, rejected_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (reject_id) DO NOTHING""",
+        [reject_id, run_id, source_file, row_number, checksum,
+         row.get("DOCKET_NO", "").strip() or None, logged, row.get("NATURE") or None,
+         row.get("SUBDIVISION") or None, row.get("STATUS") or None,
+         row.get("MODE") or None, row.get("FEEDER_ID") or None, reason,
+         reason.replace("_", " ").lower(), raw_payload, rejected_at],
+    )
+
+
+def load_month(
+    file_path: str | Path,
+    database_path: str | Path | None = None,
+    validator: Validator | None = None,
+) -> dict[str, object]:
+    """Load one CSV, quarantine every invalid row, and audit the execution.
+
+    ``validator`` is the Checks-role hook: return a standardized reason code for a
+    failing sanitized source row, or ``None`` for no additional failure.
+    """
+    path = Path(file_path)
+    run_id = uuid.uuid4()
+    started = datetime.now()
+    started_clock = time.monotonic()
+    checksum = ""
+    source_file = path.name
+    rows_read = rows_loaded = rows_set_aside = 0
+    connection = None
+    month_key = None
+    try:
+        raw_bytes = path.read_bytes()
+        checksum = hashlib.sha256(raw_bytes).hexdigest()
+        text = raw_bytes.decode("utf-8-sig")
+        reader = csv.DictReader(text.splitlines())
+        if reader.fieldnames is None:
+            raise ValueError("CSV is missing a header row")
+        if len({name.strip().upper() for name in reader.fieldnames}) != len(reader.fieldnames):
+            raise ValueError("CSV contains duplicate column names")
+        source_rows = [_normalize_header_row(row) for row in reader]
+        rows_read = len(source_rows)
+        first_logged = next((_timestamp(r.get("LOGGED_AT")) for r in source_rows if _timestamp(r.get("LOGGED_AT"))), None)
+        month_key = _month_key(first_logged)
+
+        connection = warehouse.connect(database_path)
+        connection.execute("BEGIN TRANSACTION")
+        seen_ids: set[str] = set()
+        now = datetime.now()
+        for row_number, row in enumerate(source_rows, start=1):
+            reason = _default_reason(row)
+            if reason is None and validator is not None:
+                reason = validator(row)
+            docket_id = row.get("DOCKET_NO", "").strip()
+            if reason is None and docket_id in seen_ids:
+                reason = "EXCL_DUPLICATE_CHANNEL"
+            if reason is None:
+                existing = connection.execute(
+                    "SELECT 1 FROM raw_dockets_stage WHERE docket_id = ?", [docket_id]
+                ).fetchone()
+                if existing:
+                    reason = "EXCL_DUPLICATE_CHANNEL"
+            if reason is not None:
+                _insert_reject(connection, run_id=run_id, source_file=source_file,
+                               checksum=checksum, row_number=row_number, row=row,
+                               reason=reason, rejected_at=now)
+                rows_set_aside += 1
+                continue
+
+            seen_ids.add(docket_id)
+            logged_at = _timestamp(row.get("LOGGED_AT"))
+            # _default_reason guarantees this is non-null.
+            assert logged_at is not None
+            closed_at = _timestamp(row.get("CLOSED_AT"))
+            nature = row.get("NATURE", "").strip().upper()
+            subdivision = row.get("SUBDIVISION", "").strip() or "Unallocated"
+            status = row.get("STATUS", "").strip().upper()
+            mode = row.get("MODE", "").strip() or None
+            feeder = row.get("FEEDER_ID", "").strip() or None
+            cons_cat = row.get("CONS_CAT", "").strip().upper() or None
+            month = _month_key(logged_at)
+            assert month is not None
+            subdivision_key = _dimension_key(connection, "dim_subdivision", "subdivision_key", "subdivision_name", subdivision)
+            category_key = _dimension_key(connection, "dim_category", "category_key", "nature", nature)
+            date_key = _ensure_calendar(connection, logged_at)
+            connection.execute(
+                """INSERT INTO raw_dockets_stage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [docket_id, logged_at, closed_at, nature, subdivision, status, mode,
+                 feeder, cons_cat, month, source_file, row_number, checksum],
+            )
+            resolution = (closed_at - logged_at).total_seconds() / 3600 if closed_at else None
+            connection.execute(
+                """INSERT INTO fact_dockets
+                (docket_id, date_key, subdivision_key, category_key, feeder_id,
+                 outage_event_id, cons_cat, logged_at, closed_at, resolution_hours,
+                 sla_target_hours, is_sla_breach, is_planned_shutdown, source_file,
+                 source_row_number, file_checksum)
+                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, FALSE, ?, ?, ?)""",
+                [docket_id, date_key, subdivision_key, category_key, feeder, cons_cat,
+                 logged_at, closed_at, resolution, source_file, row_number, checksum],
+            )
+            rows_loaded += 1
+
+        if rows_read != rows_loaded + rows_set_aside:
+            raise AssertionError("row accounting invariant failed")
+        finished = datetime.now()
+        elapsed = max(0.0, time.monotonic() - started_clock)
+        connection.execute(
+            """INSERT INTO etl_run_log
+            (run_id, source_file, month_key, file_checksum, started_at, finished_at,
+             status, rows_read, rows_loaded, rows_set_aside, error_message,
+             duration_seconds, loaded_at, error_summary)
+            VALUES (?, ?, ?, ?, ?, ?, 'SUCCESS', ?, ?, ?, NULL, ?, ?, NULL)""",
+            [run_id, source_file, month_key, checksum, started, finished,
+             rows_read, rows_loaded, rows_set_aside, elapsed, finished],
+        )
+        connection.execute("COMMIT")
+        return {"run_id": str(run_id), "status": "SUCCESS", "rows_read": rows_read,
+                "rows_loaded": rows_loaded, "rows_set_aside": rows_set_aside}
+    except Exception as exc:
+        finished = datetime.now()
+        if connection is not None:
+            try:
+                connection.execute("ROLLBACK")
+            except Exception:
+                pass
+            try:
+                # Record failure independently so the failed data transaction cannot
+                # erase the audit record. Never put source values in an error message.
+                connection.execute(
+                    """INSERT INTO etl_run_log
+                    (run_id, source_file, month_key, file_checksum, started_at, finished_at,
+                     status, rows_read, rows_loaded, rows_set_aside, error_message,
+                     duration_seconds, loaded_at, error_summary)
+                    VALUES (?, ?, ?, ?, ?, ?, 'FAILED', ?, ?, ?, ?, ?, ?, ?)""",
+                    [run_id, source_file, month_key, checksum, started, finished,
+                     rows_read, rows_loaded, rows_set_aside, type(exc).__name__,
+                     max(0.0, time.monotonic() - started_clock), finished, type(exc).__name__],
+                )
+            except Exception:
+                logger.exception("Unable to record failed ETL run %s", run_id)
+        raise
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point: ``python -m civicpulse.loader --file data/raw/month.csv``."""
+    parser = argparse.ArgumentParser(description="Load one monthly CivicPulse docket CSV")
+    parser.add_argument("--file", required=True, help="monthly source CSV path")
+    parser.add_argument("--database", help="DuckDB path (defaults to data/warehouse/civicpulse.duckdb)")
+    args = parser.parse_args(argv)
+    try:
+        result = load_month(args.file, args.database)
+    except Exception as exc:
+        print(f"Load failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
