@@ -1,9 +1,8 @@
 """Canonical, single-source-of-truth CivicPulse docket KPIs.
 
-Resolution durations are expressed in elapsed hours, matching ``fact_dockets``
-and the design document. SLA compliance returns a proportion from 0.0 to 1.0
-(not a percentage) and excludes planned-shutdown dockets and rows without a
-configured threshold.
+Resolution durations are in elapsed hours, matching ``fact_dockets`` and
+``docs/design.md``. SLA compliance returns a proportion from 0.0 to 1.0 and
+excludes planned-shutdown dockets and rows without a configured area target.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ DatabaseSource: TypeAlias = duckdb.DuckDBPyConnection | str | Path | None
 
 @contextmanager
 def _connection(source: DatabaseSource) -> Iterator[duckdb.DuckDBPyConnection]:
-    """Yield the caller's connection or open/close a connection for a DB path."""
+    """Yield the caller's connection or open and close a read-only DB connection."""
     if isinstance(source, duckdb.DuckDBPyConnection):
         yield source
         return
@@ -44,8 +43,9 @@ def _filters(
     end_date: date | datetime | str | None,
     category: str | None,
     area: str | None,
+    subdivision: str | None,
 ) -> tuple[str, list[object]]:
-    """Build shared parameterized scope predicates for docket KPIs."""
+    """Return shared parameterized scope filters for all docket measures."""
     clauses: list[str] = []
     params: list[object] = []
     if start_date is not None:
@@ -58,35 +58,79 @@ def _filters(
         clauses.append("upper(c.nature) = upper(?)")
         params.append(category.strip())
     if area is not None:
-        clauses.append("(upper(g.area_type) = upper(?) OR lower(g.subdivision_name) = lower(?))")
-        params.extend((area.strip(), area.strip()))
-    return (" AND ".join(clauses), params)
+        clauses.append("upper(g.area_type) = upper(?)")
+        params.append(area.strip())
+    if subdivision is not None:
+        clauses.append("lower(g.subdivision_name) = lower(?)")
+        params.append(subdivision.strip())
+    return " AND ".join(clauses), params
 
 
+@contextmanager
 def _scoped_query(
     source: DatabaseSource,
-    expression: str,
+    aggregate_sql: str,
     *,
     start_date: date | datetime | str | None = None,
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
     additional_where: str = "TRUE",
-    aggregate: str = "count(*)",
-) -> object:
-    """Run one aggregate on the common fact/category/geography scope."""
-    clauses, params = _filters(start_date, end_date, category, area)
-    all_clauses = [additional_where]
-    if clauses:
-        all_clauses.append(clauses)
-    sql = f"""SELECT {aggregate} {expression}
+    aggregate_params: list[object] | None = None,
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Yield a connection with the parameterized common-scope query executed."""
+    conditions, filter_params = _filters(start_date, end_date, category, area, subdivision)
+    where = [additional_where]
+    if conditions:
+        where.append(conditions)
+    sql = f"""SELECT {aggregate_sql}
               FROM fact_dockets AS f
               JOIN dim_category AS c ON c.category_key = f.category_key
               JOIN dim_subdivision AS g ON g.subdivision_key = f.subdivision_key
               LEFT JOIN raw_dockets_stage AS s ON s.docket_id = f.docket_id
-              WHERE {' AND '.join(all_clauses)}"""
+              WHERE {' AND '.join(where)}"""
     with _connection(source) as connection:
-        return connection.execute(sql, params).fetchone()[0]
+        connection.execute(sql, [*(aggregate_params or []), *filter_params])
+        yield connection
+
+
+def _scalar(
+    source: DatabaseSource,
+    aggregate_sql: str,
+    *,
+    start_date: date | datetime | str | None,
+    end_date: date | datetime | str | None,
+    category: str | None,
+    area: str | None,
+    subdivision: str | None,
+    additional_where: str = "TRUE",
+    aggregate_params: list[object] | None = None,
+) -> object:
+    """Execute a common-scope aggregate and return its scalar result."""
+    with _scoped_query(
+        source, aggregate_sql, start_date=start_date, end_date=end_date,
+        category=category, area=area, subdivision=subdivision,
+        additional_where=additional_where, aggregate_params=aggregate_params,
+    ) as connection:
+        return connection.fetchone()[0]
+
+
+def _common_filters(
+    start_date: date | datetime | str | None,
+    end_date: date | datetime | str | None,
+    category: str | None,
+    area: str | None,
+    subdivision: str | None,
+) -> dict[str, object]:
+    """Collect keyword arguments shared by each public metric query."""
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "category": category,
+        "area": area,
+        "subdivision": subdivision,
+    }
 
 
 def get_volume(
@@ -96,12 +140,10 @@ def get_volume(
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
 ) -> int:
-    """Return the number of logged fact dockets in the filtered scope."""
-    return int(_scoped_query(
-        source, "", start_date=start_date, end_date=end_date,
-        category=category, area=area,
-    ))
+    """Return the number of logged docket facts in the selected scope."""
+    return int(_scalar(source, "count(*)", **_common_filters(start_date, end_date, category, area, subdivision)))
 
 
 def _closed_duration_quantile(
@@ -112,31 +154,16 @@ def _closed_duration_quantile(
     end_date: date | datetime | str | None,
     category: str | None,
     area: str | None,
+    subdivision: str | None,
 ) -> float | None:
-    """Return a continuous resolution-hours quantile among closed dockets."""
-    value = _scoped_query(
-        source, "", start_date=start_date, end_date=end_date,
-        category=category, area=area,
+    """Return a continuous closed-docket resolution-hours quantile."""
+    value = _scalar(
+        source, "quantile_cont(f.resolution_hours, ?)",
+        **_common_filters(start_date, end_date, category, area, subdivision),
         additional_where="f.closed_at IS NOT NULL AND f.resolution_hours IS NOT NULL",
-        aggregate="quantile_cont(f.resolution_hours, ?)",
+        aggregate_params=[quantile],
     )
-    # DuckDB parameter order follows SQL placeholder order: aggregate comes first.
-    # Re-run with aggregate parameter bound before the shared filter parameters.
-    if value is not None:
-        return float(value)
-    clauses, params = _filters(start_date, end_date, category, area)
-    where = ["f.closed_at IS NOT NULL", "f.resolution_hours IS NOT NULL"]
-    if clauses:
-        where.append(clauses)
-    sql = f"""SELECT quantile_cont(f.resolution_hours, ?)
-              FROM fact_dockets AS f
-              JOIN dim_category AS c ON c.category_key = f.category_key
-              JOIN dim_subdivision AS g ON g.subdivision_key = f.subdivision_key
-              LEFT JOIN raw_dockets_stage AS s ON s.docket_id = f.docket_id
-              WHERE {' AND '.join(where)}"""
-    with _connection(source) as connection:
-        result = connection.execute(sql, [quantile, *params]).fetchone()[0]
-    return float(result) if result is not None else None
+    return float(value) if value is not None else None
 
 
 def get_median_time_to_close(
@@ -146,11 +173,12 @@ def get_median_time_to_close(
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
 ) -> float | None:
-    """Return median elapsed close time in hours, ignoring unresolved dockets."""
+    """Return median elapsed close time in hours among closed dockets only."""
     return _closed_duration_quantile(
         source, 0.50, start_date=start_date, end_date=end_date,
-        category=category, area=area,
+        category=category, area=area, subdivision=subdivision,
     )
 
 
@@ -161,11 +189,12 @@ def get_p90_time_to_close(
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
 ) -> float | None:
-    """Return the continuous 90th percentile close time in hours."""
+    """Return continuous p90 elapsed close time in hours among closed dockets."""
     return _closed_duration_quantile(
         source, 0.90, start_date=start_date, end_date=end_date,
-        category=category, area=area,
+        category=category, area=area, subdivision=subdivision,
     )
 
 
@@ -176,11 +205,11 @@ def get_open_backlog(
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
 ) -> int:
-    """Count unresolved dockets (no closure timestamp or OPEN/PENDING status)."""
-    return int(_scoped_query(
-        source, "", start_date=start_date, end_date=end_date,
-        category=category, area=area,
+    """Count unresolved dockets with no closure timestamp or OPEN/PENDING status."""
+    return int(_scalar(
+        source, "count(*)", **_common_filters(start_date, end_date, category, area, subdivision),
         additional_where="(f.closed_at IS NULL OR upper(coalesce(s.status, '')) IN ('OPEN', 'PENDING'))",
     ))
 
@@ -192,31 +221,25 @@ def get_share_closed_within_allowed_time(
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
 ) -> float | None:
-    """Return in-SLA closed dockets / eligible closed dockets as a 0..1 share.
+    """Return within-SLA closed dockets divided by eligible closed dockets.
 
-    ``fact_dockets.sla_target_hours`` is already selected from dim_category's
-    urban/rural target by the warehouse build. Planned-shutdown and un-targeted
-    records are excluded from both numerator and denominator.
+    This is a proportion (0.0–1.0), not a percent. The threshold is looked up
+    from ``dim_category`` using the subdivision's ``area_type``; planned
+    shutdown and unclassified-area rows are excluded from numerator/denominator.
     """
-    clauses, params = _filters(start_date, end_date, category, area)
-    where = [
-        "f.closed_at IS NOT NULL",
-        "f.sla_target_hours IS NOT NULL",
-        "NOT f.is_planned_shutdown",
-    ]
-    if clauses:
-        where.append(clauses)
-    sql = f"""SELECT count(*) FILTER (WHERE f.resolution_hours <= f.sla_target_hours)::DOUBLE
-                     / NULLIF(count(*), 0)
-              FROM fact_dockets AS f
-              JOIN dim_category AS c ON c.category_key = f.category_key
-              JOIN dim_subdivision AS g ON g.subdivision_key = f.subdivision_key
-              LEFT JOIN raw_dockets_stage AS s ON s.docket_id = f.docket_id
-              WHERE {' AND '.join(where)}"""
-    with _connection(source) as connection:
-        result = connection.execute(sql, params).fetchone()[0]
-    return float(result) if result is not None else None
+    allowed_hours = "CASE upper(g.area_type) WHEN 'URBAN' THEN c.urban_sla_hours WHEN 'RURAL' THEN c.rural_sla_hours END"
+    value = _scalar(
+        source,
+        f"count(*) FILTER (WHERE f.resolution_hours <= {allowed_hours})::DOUBLE / NULLIF(count(*), 0)",
+        **_common_filters(start_date, end_date, category, area, subdivision),
+        additional_where=(
+            "f.closed_at IS NOT NULL AND f.resolution_hours IS NOT NULL "
+            f"AND {allowed_hours} IS NOT NULL AND NOT f.is_planned_shutdown"
+        ),
+    )
+    return float(value) if value is not None else None
 
 
 def get_all_measures(
@@ -226,9 +249,10 @@ def get_all_measures(
     end_date: date | datetime | str | None = None,
     category: str | None = None,
     area: str | None = None,
+    subdivision: str | None = None,
 ) -> dict[str, int | float | None]:
-    """Conveniently return all five canonical measures for one filter scope."""
-    filters = {"start_date": start_date, "end_date": end_date, "category": category, "area": area}
+    """Return the five canonical measures for one shared filter scope."""
+    filters = _common_filters(start_date, end_date, category, area, subdivision)
     return {
         "volume": get_volume(source, **filters),
         "median_time_to_close_hours": get_median_time_to_close(source, **filters),
@@ -239,5 +263,5 @@ def get_all_measures(
 
 
 def run() -> None:
-    """Pipeline-compatible readiness message; use KPI functions with a DB source."""
+    """Pipeline-compatible readiness message for the canonical KPI module."""
     logger.info("Canonical CivicPulse volume, closure-time, backlog, and SLA KPIs are ready.")

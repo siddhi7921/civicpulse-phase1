@@ -26,7 +26,9 @@ from civicpulse.measures import (
 @pytest.fixture
 def metrics_connection():
     connection = duckdb.connect(":memory:")
-    connection.execute("CREATE TABLE dim_category(category_key INTEGER, nature VARCHAR)")
+    connection.execute(
+        "CREATE TABLE dim_category(category_key INTEGER, nature VARCHAR, urban_sla_hours DOUBLE, rural_sla_hours DOUBLE)"
+    )
     connection.execute("CREATE TABLE dim_subdivision(subdivision_key INTEGER, subdivision_name VARCHAR, area_type VARCHAR)")
     connection.execute(
         """CREATE TABLE fact_dockets(
@@ -35,7 +37,10 @@ def metrics_connection():
         sla_target_hours DOUBLE, is_planned_shutdown BOOLEAN)"""
     )
     connection.execute("CREATE TABLE raw_dockets_stage(docket_id VARCHAR, status VARCHAR)")
-    connection.executemany("INSERT INTO dim_category VALUES (?, ?)", [(1, "NO SUPPLY"), (2, "VOLTAGE")])
+    connection.executemany(
+        "INSERT INTO dim_category VALUES (?, ?, ?, ?)",
+        [(1, "NO SUPPLY", 4.0, 24.0), (2, "VOLTAGE", 2.0, 2.0)],
+    )
     connection.executemany(
         "INSERT INTO dim_subdivision VALUES (?, ?, ?)",
         [(1, "Metro", "URBAN"), (2, "Rural North", "RURAL")],
@@ -48,10 +53,7 @@ def metrics_connection():
         ("E", 5, 1, 2, "2025-01-05 09:00:00", "2025-01-05 12:00:00", 3.0, 2.0, False, "CLOSED"),
         ("F", 6, 2, 1, "2025-01-06 09:00:00", None, None, 24.0, False, "OPEN"),
     ]
-    connection.executemany(
-        "INSERT INTO fact_dockets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [row[:9] for row in rows],
-    )
+    connection.executemany("INSERT INTO fact_dockets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [row[:9] for row in rows])
     connection.executemany("INSERT INTO raw_dockets_stage VALUES (?, ?)", [(row[0], row[9]) for row in rows])
     yield connection
     connection.close()
@@ -70,10 +72,10 @@ def test_five_kpis_match_hand_calculated_values(metrics_connection) -> None:
 
 
 def test_all_five_measures_share_date_category_and_area_filters(metrics_connection) -> None:
-    # Jan 1-3: durations [1, 6, 12], median 6 and p90 10.8; three dockets,
-    # no backlog, two of three within SLA. Category NO SUPPLY has [1, 6, 12, 30],
-    # median 9, p90 24.6, one unresolved of five and two of four SLA passes.
-    # URBAN has durations [1, 3, 6], median 3, p90 5.4, and 1/3 SLA passes.
+    # Jan 1-3: durations [1, 6, 12], median 6, p90 10.8; 3 dockets,
+    # no backlog, and 2/3 closures within SLA. NO SUPPLY has [1, 6, 12, 30],
+    # median 9, p90 24.6, one unresolved of five, and 2/4 SLA passes.
+    # URBAN has [1, 3, 6], median 3, p90 5.4, and 1/3 SLA passes.
     date_scope = get_all_measures(metrics_connection, start_date="2025-01-01", end_date="2025-01-03")
     assert date_scope == pytest.approx({
         "volume": 3, "median_time_to_close_hours": 6.0,
@@ -92,13 +94,17 @@ def test_all_five_measures_share_date_category_and_area_filters(metrics_connecti
         "p90_time_to_close_hours": 5.4, "open_backlog": 0,
         "share_closed_within_allowed_time": 1 / 3,
     })
-    # Verify each individual public function accepts all supported filter arguments.
-    filters = {"start_date": date(2025, 1, 1), "end_date": date(2025, 1, 3), "category": "NO SUPPLY", "area": "RURAL"}
-    assert get_volume(metrics_connection, **filters) == 2
-    assert get_median_time_to_close(metrics_connection, **filters) == pytest.approx(6.0)
-    assert get_p90_time_to_close(metrics_connection, **filters) == pytest.approx(10.8)
+    # Date + category + rural subdivision leaves docket C: 12 h, within 24 h.
+    filters = {
+        "start_date": date(2025, 1, 1), "end_date": date(2025, 1, 3),
+        "category": "NO SUPPLY", "area": "RURAL",
+    }
+    assert get_volume(metrics_connection, **filters) == 1
+    assert get_median_time_to_close(metrics_connection, **filters) == pytest.approx(12.0)
+    assert get_p90_time_to_close(metrics_connection, **filters) == pytest.approx(12.0)
     assert get_open_backlog(metrics_connection, **filters) == 0
     assert get_share_closed_within_allowed_time(metrics_connection, **filters) == pytest.approx(1.0)
+    assert get_volume(metrics_connection, subdivision="Metro") == 3
 
 
 def test_no_duplicate_kpi_definitions_outside_canonical_module() -> None:
