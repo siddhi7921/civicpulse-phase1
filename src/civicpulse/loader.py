@@ -9,7 +9,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
@@ -48,7 +48,6 @@ def _normalize_header_row(raw: Mapping[str | None, str | None]) -> dict[str, str
 
 
 def _default_reason(row: Mapping[str, str]) -> str | None:
-    """Apply deterministic built-in checks; custom Checks-role validation may follow."""
     if not row.get("DOCKET_NO", "").strip():
         return "ERR_MISSING_DOCKET_ID"
     logged = _timestamp(row.get("LOGGED_AT"))
@@ -74,47 +73,6 @@ def _month_key(value: datetime | None) -> int | None:
     return value.year * 100 + value.month if value else None
 
 
-def _ensure_calendar(connection, logged_at: datetime) -> int:
-    calendar_date = logged_at.date()
-    date_key = int(calendar_date.strftime("%Y%m%d"))
-    week_ending = calendar_date + timedelta(days=(6 - calendar_date.weekday()) % 7)
-    connection.execute(
-        """INSERT INTO dim_calendar VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (date_key) DO UPDATE SET
-          full_date = excluded.full_date, year = excluded.year,
-          month = excluded.month, week_ending = excluded.week_ending""",
-        [date_key, calendar_date, calendar_date.year, calendar_date.month, week_ending],
-    )
-    return date_key
-
-
-def _stable_dimension_key(kind: str, value: str) -> int:
-    """Produce insertion-order-independent positive surrogate keys."""
-    digest = hashlib.sha256(f"civicpulse:{kind}:{value}".encode("utf-8")).digest()
-    return int.from_bytes(digest[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF or 1
-
-
-def _dimension_key(connection, table: str, key_column: str, name_column: str, value: str) -> int:
-    found = connection.execute(f"SELECT {key_column} FROM {table} WHERE {name_column} = ?", [value]).fetchone()
-    if found:
-        return int(found[0])
-    key = _stable_dimension_key(table, value)
-    collision = connection.execute(f"SELECT {name_column} FROM {table} WHERE {key_column} = ?", [key]).fetchone()
-    if collision and collision[0] != value:
-        raise ValueError(f"Deterministic dimension key collision in {table}")
-    if table == "dim_subdivision":
-        connection.execute(
-            """INSERT INTO dim_subdivision VALUES (?, ?, 'MIXED', TRUE, DATE '1900-01-01', NULL)
-            ON CONFLICT (subdivision_name) DO NOTHING""", [key, value]
-        )
-    else:
-        connection.execute(
-            """INSERT INTO dim_category VALUES (?, ?, TRUE, NULL, NULL, NULL, DATE '1900-01-01', NULL)
-            ON CONFLICT (nature) DO NOTHING""", [key, value]
-        )
-    return int(connection.execute(f"SELECT {key_column} FROM {table} WHERE {name_column} = ?", [value]).fetchone()[0])
-
-
 def _insert_reject(
     connection, *, run_id: uuid.UUID, source_file: str, checksum: str, row_number: int,
     row: Mapping[str, str], reason: str, rejected_at: datetime,
@@ -137,8 +95,6 @@ def _insert_reject(
     )
 
 
-# Within a docket key, the greatest closure/log timestamp wins. A byte checksum
-# breaks timestamp ties, making cross-file overlap independent of load order.
 UPSERT_STAGE_SQL = """
 INSERT INTO raw_dockets_stage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (docket_id) DO UPDATE SET
@@ -155,33 +111,13 @@ WHERE COALESCE(excluded.closed_at, excluded.logged_at) >
        AND excluded.file_checksum > raw_dockets_stage.file_checksum)
 """
 
-UPSERT_FACT_SQL = """
-INSERT INTO fact_dockets
-(docket_id, date_key, subdivision_key, category_key, feeder_id, outage_event_id,
- cons_cat, logged_at, closed_at, resolution_hours, sla_target_hours, is_sla_breach,
- is_planned_shutdown, source_file, source_row_number, file_checksum)
-VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, FALSE, ?, ?, ?)
-ON CONFLICT (docket_id) DO UPDATE SET
-    date_key = excluded.date_key, subdivision_key = excluded.subdivision_key,
-    category_key = excluded.category_key, feeder_id = excluded.feeder_id,
-    cons_cat = excluded.cons_cat, logged_at = excluded.logged_at,
-    closed_at = excluded.closed_at, resolution_hours = excluded.resolution_hours,
-    source_file = excluded.source_file, source_row_number = excluded.source_row_number,
-    file_checksum = excluded.file_checksum
-WHERE COALESCE(excluded.closed_at, excluded.logged_at) >
-      COALESCE(fact_dockets.closed_at, fact_dockets.logged_at)
-   OR (COALESCE(excluded.closed_at, excluded.logged_at) =
-       COALESCE(fact_dockets.closed_at, fact_dockets.logged_at)
-       AND excluded.file_checksum > fact_dockets.file_checksum)
-"""
-
 
 def load_month(
     file_path: str | Path,
     database_path: str | Path | None = None,
     validator: Validator | None = None,
 ) -> dict[str, object]:
-    """Load one CSV, quarantine every invalid row, and audit the execution."""
+    """Sanitize and load one CSV, refresh SQL warehouse tables, and audit the execution."""
     path = Path(file_path)
     run_id = uuid.uuid4()
     started = datetime.now()
@@ -194,8 +130,7 @@ def load_month(
     try:
         raw_bytes = path.read_bytes()
         checksum = hashlib.sha256(raw_bytes).hexdigest()
-        text = raw_bytes.decode("utf-8-sig")
-        reader = csv.DictReader(text.splitlines())
+        reader = csv.DictReader(raw_bytes.decode("utf-8-sig").splitlines())
         if reader.fieldnames is None:
             raise ValueError("CSV is missing a header row")
         if len({name.strip().upper() for name in reader.fieldnames}) != len(reader.fieldnames):
@@ -234,25 +169,16 @@ def load_month(
             cons_cat = row.get("CONS_CAT", "").strip().upper() or None
             month = _month_key(logged_at)
             assert month is not None
-            subdivision_key = _dimension_key(connection, "dim_subdivision", "subdivision_key", "subdivision_name", subdivision)
-            category_key = _dimension_key(connection, "dim_category", "category_key", "nature", nature)
-            date_key = _ensure_calendar(connection, logged_at)
             connection.execute(UPSERT_STAGE_SQL, [
                 docket_id, logged_at, closed_at, nature, subdivision, status, mode,
                 feeder, cons_cat, month, source_file, row_number, checksum,
-            ])
-            resolution = (closed_at - logged_at).total_seconds() / 3600 if closed_at else None
-            connection.execute(UPSERT_FACT_SQL, [
-                docket_id, date_key, subdivision_key, category_key, feeder, cons_cat,
-                logged_at, closed_at, resolution, source_file, row_number, checksum,
             ])
             rows_loaded += 1
 
         if rows_read != rows_loaded + rows_set_aside:
             raise AssertionError("row accounting invariant failed")
+        warehouse.build_warehouse(connection)
         finished = datetime.now()
-        # Replace only the previous active success for this month; failed attempts
-        # remain in the audit history. Both operations commit atomically.
         warehouse.replace_active_success_log(connection, source_file, month_key)
         connection.execute(
             """INSERT INTO etl_run_log
@@ -292,23 +218,19 @@ def load_month(
         connection.close()
 
 
-def load_batch(
-    files: Sequence[str | Path], database_path: str | Path | None = None,
-    validator: Validator | None = None,
-) -> list[dict[str, object]]:
+def load_batch(files: Sequence[str | Path], database_path: str | Path | None = None,
+               validator: Validator | None = None) -> list[dict[str, object]]:
     """Process each file independently; a failure is audited and does not stop later files."""
     results = []
     for path in files:
         try:
             results.append(load_month(path, database_path, validator))
         except Exception as exc:
-            results.append({"source_file": Path(path).name, "status": "FAILED",
-                            "error": type(exc).__name__})
+            results.append({"source_file": Path(path).name, "status": "FAILED", "error": type(exc).__name__})
     return results
 
 
 def run() -> None:
-    """Keep compatibility with the foundation readiness pipeline."""
     logger.info("Loader: single-month and batch CSV ingestion available via python -m civicpulse.loader.")
 
 
@@ -328,7 +250,6 @@ def _ordered_files(input_dir: Path, order: str, custom_order: Sequence[str] | No
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI supporting one file or ordered monthly batches."""
     parser = argparse.ArgumentParser(description="Load CivicPulse monthly docket CSV files")
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--file", help="load one monthly CSV")
@@ -336,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument("--all-months", action="store_true", help="load all CSV files from data/raw")
     parser.add_argument("--database", help="DuckDB path (defaults to data/warehouse/civicpulse.duckdb)")
     parser.add_argument("--order", choices=("forward", "reverse", "custom"), default="forward")
-    parser.add_argument("--custom-order", nargs="+", help="CSV basenames, in desired order, for --order custom")
+    parser.add_argument("--custom-order", nargs="+", help="CSV basenames in desired order for --order custom")
     parser.add_argument("--limit", type=int, help="load at most the first N files after ordering")
     args = parser.parse_args(argv)
     if args.limit is not None and args.limit < 1:
