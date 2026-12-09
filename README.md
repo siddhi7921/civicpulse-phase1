@@ -7,27 +7,21 @@ Week 1 foundation for service analytics built for **Vidarbha Urja Vitaran Limite
 ```text
 .
 ├── data/
-│   ├── raw/          # Source dockets; data files are ignored, .gitkeep is tracked
-│   ├── staging/      # Intermediate Parquet data
-│   └── warehouse/    # DuckDB warehouse artifacts
-├── scripts/
-│   └── list_monthly_files.py
-├── sql/              # Documented, idempotent DuckDB table builds
+├── scripts/list_monthly_files.py
+├── sql/                  # Documented DuckDB table build/refresh statements
 ├── src/civicpulse/
-│   ├── checks.py
-│   ├── dashboard.py
+│   ├── dashboard.py      # Dashboard shell using canonical measures
 │   ├── loader.py
-│   ├── measures.py
+│   ├── measures.py       # Single-source-of-truth KPI functions
 │   └── warehouse.py
 ├── tests/
 ├── pipeline.py
-├── requirements.txt
-└── Dockerfile
+└── requirements.txt
 ```
 
 ## Local setup (Python 3.11+)
 
-Run from the repository root:
+From repository root:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -35,38 +29,59 @@ python pipeline.py
 pytest -v
 ```
 
-## Documented SQL warehouse tables
+## Canonical KPI measures
 
-Each SQL file begins with a comment documenting its table, source, and row grain. Run order is dimensions, facts, then daily summary. Dimension surrogate keys and table refreshes are deterministic; `dim_category.sql` uses the documented default no-supply targets of 4 urban hours and 24 rural hours, while subdivision area classification remains `MIXED` until configured.
+All report and dashboard KPI definitions are in `src/civicpulse/measures.py`. Values use the `fact_dockets` grain and resolution durations are in **hours**, consistent with `docs/design.md`. `get_share_closed_within_allowed_time` returns a proportion in `[0.0, 1.0]`; multiply by 100 only when presenting a percentage. Filters (`start_date`, `end_date`, `category`, and `area`) are shared across the five measures.
 
-| SQL file | Table | Grain |
-|---|---|---|
-| `sql/dim_subdivision.sql` | `dim_subdivision` (also refreshes `dim_geography` view) | One row per subdivision, including Unallocated |
-| `sql/dim_category.sql` | `dim_category` (also refreshes `dim_fault_category` view) | One row per standardized complaint nature |
-| `sql/dim_calendar.sql` | `dim_calendar` | One row per calendar date used by a docket |
-| `sql/fact_dockets.sql` | `fact_dockets` | One row per canonical valid in-scope docket |
-| `sql/fact_feeder_events.sql` | `fact_feeder_events` | One row per eligible nonblank-feeder rolling cluster |
-| `sql/agg_daily_service_metrics.sql` | `daily_service_summary` | One row per date, subdivision, and category |
+| Function | Definition |
+|---|---|
+| `get_volume(...)` | Count of logged docket facts in scope |
+| `get_median_time_to_close(...)` | Median resolution hours across closed dockets |
+| `get_p90_time_to_close(...)` | Continuous p90 resolution hours across closed dockets |
+| `get_open_backlog(...)` | Unresolved docket count (`closed_at IS NULL` or OPEN/PENDING status) |
+| `get_share_closed_within_allowed_time(...)` | Eligible closed dockets within their fact's urban/rural SLA target divided by eligible closed dockets; excludes shutdown and un-targeted rows |
+| `get_all_measures(...)` | Thin wrapper returning the five measures for the same scope |
 
-Build from existing PII-free staging with:
+Use a DuckDB connection or database file as the first argument. Streamlit dashboard and client review report code should import the canonical implementations rather than reimplementing formulas:
 
-```bash
-python -m civicpulse.warehouse --build --database data/warehouse/civicpulse.duckdb
+```python
+from civicpulse.measures import get_all_measures
+
+metrics = get_all_measures(
+    "data/warehouse/civicpulse.duckdb",
+    start_date="2025-01-01",
+    end_date="2025-12-31",
+    category="NO SUPPLY",
+    area="URBAN",
+)
 ```
 
-The loader also executes these files after staging each successful monthly CSV, so the existing single-file and batch CLI paths refresh dimensions, facts, and daily aggregates automatically. The documented 30-minute feeder grouping is by feeder and subdivision, combining consecutive events no more than 30 minutes apart. Closure-threshold semantics for restoration and mixed-subdivision mapping remain configurable client clarifications; no unsupported classifications are inferred.
+For legacy root-level imports, `measures.py` only re-exports `src.civicpulse.measures`.
+
+## SQL warehouse tables
+
+Run `python -m civicpulse.warehouse --build --database data/warehouse/civicpulse.duckdb` to refresh documented SQL tables. SQL files define dimensions, facts, and daily summary. No-Supply default thresholds are 4 urban hours and 24 rural hours; mixed area classification remains `MIXED` until configured. Feeder clusters group eligible No-Supply dockets for the same nonblank feeder and subdivision when consecutive log times are within a 30-minute rolling window.
+
+| SQL file | Output table/view | Grain |
+|---|---|---|
+| `sql/dim_subdivision.sql` | `dim_subdivision`, `dim_geography` | One row per subdivision |
+| `sql/dim_category.sql` | `dim_category`, `dim_fault_category` | One row per standardized nature |
+| `sql/dim_calendar.sql` | `dim_calendar` | One row per logged calendar date |
+| `sql/fact_dockets.sql` | `fact_dockets` | One row per canonical docket |
+| `sql/fact_feeder_events.sql` | `fact_feeder_events` | One row per grouped eligible feeder event |
+| `sql/agg_daily_service_metrics.sql` | `daily_service_summary` | One row per date, subdivision, category |
 
 ## Loading docket data
 
-Source PII columns (`CONSUMER_NAME` and `CONTACT`) are dropped immediately after reading and before staging or the PII-free `rejects_dockets` payload.
+PII columns `CONSUMER_NAME` and `CONTACT` are stripped immediately after source read and before sanitized staging and `rejects_dockets`.
 
-Task 1 single-month load:
+Single month:
 
 ```bash
 python -m civicpulse.loader --file data/raw/2025-01.csv
 ```
 
-Task 4: list monthly CSV exports, check two files, then load full batches:
+Batch:
 
 ```bash
 python scripts/list_monthly_files.py --input-dir data/raw
@@ -75,32 +90,9 @@ python -m civicpulse.loader --input-dir data/raw --database data/warehouse/civic
 python -m civicpulse.loader --input-dir data/raw --database data/warehouse/civicpulse-reverse.duckdb --order reverse
 ```
 
-Duplicate fact-key check:
-
-```sql
-SELECT docket_id, COUNT(*) FROM fact_dockets GROUP BY docket_id HAVING COUNT(*) > 1;
-```
-
 ## Docker
 
 ```bash
 docker build -t civicpulse-phase1 .
 docker run --rm civicpulse-phase1
 ```
-
-## Git branching and pull request workflow
-
-1. Start from the up-to-date `main` branch: `git switch main` and `git pull origin main`.
-2. Create a focused feature branch, for example: `git switch -c feat/your-change`.
-3. Make and test the work with `python pipeline.py` and `pytest`.
-4. Commit and push, then open a pull request against `main`.
-
-## Team Role Allocation
-
-| Role | Responsibilities | Assigned Member |
-|---|---|---|
-| Loader | Raw monthly ingestion, PII stripping, Parquet staging | Siddhinath |
-| Checks | Pandera schema validation, row-check reason codes | Manali |
-| Warehouse | DuckDB fact, dimension, daily tables, idempotency | Siddhinath |
-| Measures | Feeder-fault grouping, urban vs. rural SLA, median/p90, backlog metrics | Harshini |
-| Dashboard & Report | Live Streamlit app, management findings report | Piyush |
