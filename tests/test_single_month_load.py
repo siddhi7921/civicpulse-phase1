@@ -68,3 +68,43 @@ def test_checks_role_validator_quarantines_row_without_loading(tmp_path: Path) -
     result = load_month(source, tmp_path / "warehouse.duckdb",
                         validator=lambda row: "ERR_CHECKS_ROLE" if row.get("DOCKET_NO") == "D-CHECK" else None)
     assert (result["rows_read"], result["rows_loaded"], result["rows_set_aside"]) == (2, 1, 1)
+
+
+def test_empty_logged_at_is_saved_in_rejects_with_source_file(tmp_path: Path) -> None:
+    source = tmp_path / "2025-03.csv"
+    database = tmp_path / "warehouse" / "test.duckdb"
+
+    source.write_text(
+        "DOCKET_NO,LOGGED_AT,NATURE,SUBDIVISION,STATUS\n"
+        "D-EMPTY-DATE,,NO SUPPLY,Nagpur,OPEN\n",
+        encoding="utf-8",
+    )
+
+    outcome = load_month(source, database)
+
+    assert outcome["status"] == "SUCCESS"
+    assert (outcome["rows_read"], outcome["rows_loaded"],
+            outcome["rows_set_aside"]) == (1, 0, 1)
+
+    connection = duckdb.connect(str(database), read_only=True)
+    try:
+        rejected = connection.execute(
+            "SELECT source_file, reason_code, docket_id, logged_at "
+            "FROM rejects_dockets"
+        ).fetchone()
+
+        assert rejected == (
+            "2025-03.csv",
+            "ERR_INVALID_TIMESTAMP",
+            "D-EMPTY-DATE",
+            None,
+        )
+
+        run = connection.execute(
+            "SELECT rows_read, rows_loaded, rows_set_aside FROM etl_run_log"
+        ).fetchone()
+
+        assert run == (1, 0, 1)
+        assert run[0] == run[1] + run[2]
+    finally:
+        connection.close()
