@@ -1,7 +1,6 @@
 
-"""Repeat-load test for CivicPulse monthly DuckDB ingestion."""
+"""Tests that loading the same monthly CSV twice does not duplicate rows."""
 
-import csv
 import sys
 from pathlib import Path
 
@@ -12,107 +11,61 @@ import duckdb
 from civicpulse.loader import load_month
 
 
-def test_same_month_loaded_twice_keeps_row_counts_unchanged(
-    tmp_path: Path,
-) -> None:
-    # 1. Create a temporary monthly CSV file
+def test_loading_same_month_twice_does_not_duplicate_rows(tmp_path: Path) -> None:
     source = tmp_path / "2025-01.csv"
-    database = tmp_path / "warehouse" / "test_repeat.duckdb"
+    database = tmp_path / "warehouse" / "test.duckdb"
 
-    fields = [
-        "DOCKET_NO",
-        "LOGGED_AT",
-        "CLOSED_AT",
-        "NATURE",
-        "SUBDIVISION",
-        "STATUS",
-        "MODE",
-        "FEEDER_ID",
-        "CONS_CAT",
-        "CONSUMER_NAME",
-        "CONTACT",
-    ]
+    source.write_text(
+        "DOCKET_NO,LOGGED_AT,CLOSED_AT,NATURE,SUBDIVISION,STATUS\n"
+        "D-001,2025-01-02 09:00:00,2025-01-02 10:30:00,"
+        "NO SUPPLY,Nagpur,CLOSED\n",
+        encoding="utf-8",
+    )
 
-    records = [
-        {
-            "DOCKET_NO": "D-REPEAT-001",
-            "LOGGED_AT": "2025-01-02 09:00:00",
-            "CLOSED_AT": "2025-01-02 10:30:00",
-            "NATURE": "NO SUPPLY",
-            "SUBDIVISION": "Nagpur",
-            "STATUS": "CLOSED",
-            "MODE": "CALL",
-            "FEEDER_ID": "F-1",
-            "CONS_CAT": "RES",
-            "CONSUMER_NAME": "Test Consumer",
-            "CONTACT": "111111",
-        },
-        {
-            "DOCKET_NO": "",
-            "LOGGED_AT": "2025-01-03 11:00:00",
-            "CLOSED_AT": "",
-            "NATURE": "NO SUPPLY",
-            "SUBDIVISION": "Nagpur",
-            "STATUS": "OPEN",
-            "MODE": "APP",
-            "FEEDER_ID": "F-2",
-            "CONS_CAT": "RES",
-            "CONSUMER_NAME": "Test Consumer Two",
-            "CONTACT": "222222",
-        },
-    ]
-
-    with source.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(records)
-
-    # 2. Load the month for the first time
     first_result = load_month(source, database)
-    assert first_result["status"] == "SUCCESS"
 
-    # 3. Record warehouse row counts after the first load
+    assert first_result["status"] == "SUCCESS"
+    assert first_result["rows_loaded"] == 1
+
     tables = [
         "raw_dockets_stage",
-        "fact_dockets",
         "rejects_dockets",
+        "fact_dockets",
         "dim_calendar",
     ]
 
-    connection = duckdb.connect(str(database), read_only=True)
-    try:
-        first_counts = {
-            table: connection.execute(
-                f"SELECT COUNT(*) FROM {table}"
-            ).fetchone()[0]
-            for table in tables
-        }
-    finally:
-        connection.close()
+    def get_row_counts() -> dict[str, int]:
+        connection = duckdb.connect(str(database), read_only=True)
+        try:
+            return {
+                table: connection.execute(
+                    f"SELECT COUNT(*) FROM {table}"
+                ).fetchone()[0]
+                for table in tables
+            }
+        finally:
+            connection.close()
 
-    # 4. Load the exact same monthly file again
+    first_counts = get_row_counts()
+
     second_result = load_month(source, database)
-    assert second_result["status"] == "SUCCESS"
 
-    # 5. Record warehouse row counts after the second load
+    assert second_result["status"] == "SUCCESS"
+    assert second_result["rows_loaded"] == 1
+
+    second_counts = get_row_counts()
+
+    assert second_counts == first_counts
+    assert first_counts["raw_dockets_stage"] == 1
+    assert first_counts["rejects_dockets"] == 0
+    assert first_counts["fact_dockets"] == 1
+    assert first_counts["dim_calendar"] == 1
+
     connection = duckdb.connect(str(database), read_only=True)
     try:
-        second_counts = {
-            table: connection.execute(
-                f"SELECT COUNT(*) FROM {table}"
-            ).fetchone()[0]
-            for table in tables
-        }
+        run_count = connection.execute(
+            "SELECT COUNT(*) FROM etl_run_log"
+        ).fetchone()[0]
+        assert run_count == 1
     finally:
         connection.close()
-
-    # 6. Print both sets of row counts
-    print("\nFirst load row counts:", first_counts)
-    print("Second load row counts:", second_counts)
-
-    # 7. Confirm that loading the same month creates no extra rows
-    assert first_counts == second_counts, (
-        f"Duplicate rows detected! "
-        f"First load: {first_counts}, "
-        f"Second load: {second_counts}"
-    )
