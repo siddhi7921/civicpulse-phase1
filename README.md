@@ -106,6 +106,16 @@ python -m civicpulse.loader --input-dir data/raw --database data/warehouse/civic
 python -m civicpulse.loader --input-dir data/raw --database data/warehouse/civicpulse-reverse.duckdb --order reverse
 ```
 
+## Running the Streamlit Dashboard
+
+Launch the Week 3 KPI dashboard (powered by `src/civicpulse/measures.py` and `data/warehouse/civicpulse.duckdb`):
+
+```bash
+streamlit run app.py
+```
+
+If `data/warehouse/civicpulse.duckdb` does not exist yet, `app.py` automatically loads any monthly CSVs present in `data/raw/` or displays setup instructions without crashing.
+
 ## Docker
 
 ```bash
