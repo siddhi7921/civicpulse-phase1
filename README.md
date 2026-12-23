@@ -19,17 +19,30 @@ Week 1 foundation for service analytics built for **Vidarbha Urja Vitaran Limite
 └── requirements.txt
 ```
 
-## Setup and verification
+## Quickstart & Reproducibility
 
-Run from repository root:
+Teammates cloning this repository will see only `.gitkeep` placeholders inside `data/raw/`, `data/staging/`, and `data/warehouse/` (raw CSVs, staging files, and DuckDB binaries are gitignored to prevent PII such as `CONSUMER_NAME` and `CONTACT` from being committed).
 
-```bash
-python -m pip install -r requirements.txt
-python pipeline.py
-pytest -v
-```
-
-`python pipeline.py` loads all `*.csv` files in `data/raw/` in filename order, writes sanitized staging/reject/audit data, and refreshes the documented SQL tables. If no raw CSVs are present, it builds an empty warehouse rather than introducing sample consumer data. For an alternate data directory or DuckDB destination, use `python pipeline.py --raw-dir PATH --database PATH`.
+1. **Install dependencies:**
+   ```bash
+   python -m pip install -r requirements.txt
+   ```
+2. **Place the 12 monthly source CSV files** into `data/raw/` (e.g., `2025-01.csv` through `2025-12.csv`).
+3. **Build and populate the DuckDB warehouse** (`data/warehouse/civicpulse.duckdb`):
+   ```bash
+   python pipeline.py
+   python -m civicpulse.loader --input-dir data/raw
+   python -m civicpulse.warehouse --build --database data/warehouse/civicpulse.duckdb
+   ```
+   `python pipeline.py` runs the full one-command rebuild end to end (loads all `*.csv` files in `data/raw/` in filename order, writes sanitized staging/reject/audit data, and refreshes the documented SQL tables). If no raw CSVs are present, it initializes an empty warehouse rather than introducing sample consumer data. For an alternate directory or DB path, use `python pipeline.py --raw-dir PATH --database PATH`.
+4. **Reproduce the 5 Week 3 KPI review figures** via `src/civicpulse/measures.py` (see [docs/measures.md](docs/measures.md) for the full sign-off specification):
+   ```bash
+   python -c "import sys; sys.path.insert(0, 'src'); from civicpulse.measures import get_all_measures; print(get_all_measures('data/warehouse/civicpulse.duckdb'))"
+   ```
+5. **Run the test suite:**
+   ```bash
+   pytest -v
+   ```
 
 See [the PII boundary and clean rebuild verification note](docs/pii_and_rebuild_check.md) for the BRD fields checked and test coverage.
 

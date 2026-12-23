@@ -1,7 +1,4 @@
-
--- Holds the calendar attributes for dates on which dockets were logged.
--- Grain: one row per calendar date.
--- Sources: raw_dockets_stage.
+-- Holds the calendar attributes for dates on which dockets were logged. Grain: one row per calendar date. Sources: raw_dockets_stage. Key columns: date_key, full_date.
 
 CREATE TABLE IF NOT EXISTS dim_calendar (
     date_key INTEGER PRIMARY KEY,

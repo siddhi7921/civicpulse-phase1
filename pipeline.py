@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="directory of source monthly CSVs (default: data/raw)")
     parser.add_argument("--database", type=Path, default=warehouse.DEFAULT_DATABASE,
                         help="DuckDB destination (default: data/warehouse/civicpulse.duckdb)")
-    args = parser.parse_args(argv)
+    args = parser.parse_args([] if argv is None else argv)
 
     if sys.version_info < (3, 11):
         print("ERROR: CivicPulse requires Python 3.11 or higher.", file=sys.stderr)
@@ -59,4 +59,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
