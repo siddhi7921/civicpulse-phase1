@@ -9,7 +9,7 @@
 
 ## Five Required Deliverables
 
-- [ ] **1. Source code** — Clean, PII-free repository pushed to `main` (`https://github.com/siddhi7921/civicpulse-phase1`). Confirm `data/raw/` is NOT committed and `pytest -v` passes.
+- [x] **1. Source code** — Clean, PII-free repository pushed to `main` (`https://github.com/siddhi7921/civicpulse-phase1`). Confirm `data/raw/` is NOT committed and `pytest -v` passes.
 - [ ] **2. Live deployment URL** — Streamlit Community Cloud URL opens cleanly in an incognito browser and passes the full client walkthrough without errors or crashing on an empty database.
 - [ ] **3. Demo video (60–90s)** — Concise screen-recorded walkthrough demonstrating filters, all 5 canonical KPIs (Volume, Median Close Time, P90 Close Time, Open Backlog, SLA Share), ranked subdivision table, and trends.
 - [ ] **4. Feedback video** — Recorded client/reviewer feedback video uploaded to the portal.
