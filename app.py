@@ -224,6 +224,16 @@ def _load_daily_trends(
     return pd.DataFrame(trend_rows)
 
 
+def _has_required_tables(connection: duckdb.DuckDBPyConnection) -> bool:
+    """Return True if all core warehouse tables required by the dashboard exist."""
+    existing = {
+        row[0]
+        for row in connection.execute("SHOW TABLES").fetchall()
+    }
+    required = {"fact_dockets", "dim_category", "dim_subdivision"}
+    return required.issubset(existing)
+
+
 def main() -> None:
     """Render the CivicPulse Week 3 Streamlit dashboard."""
     st.set_page_config(page_title="CivicPulse | SLA Analytics", layout="wide")
@@ -241,6 +251,13 @@ def main() -> None:
 
     connection = duckdb.connect(str(db_path), read_only=True)
     try:
+        if not _has_required_tables(connection):
+            st.warning(
+                "DuckDB warehouse at `data/warehouse/civicpulse.duckdb` is empty or uninitialized "
+                "(missing `fact_dockets`, `dim_category`, or `dim_subdivision`). "
+                "Place monthly CSV files in `data/raw/` and run `python pipeline.py` to initialize it."
+            )
+            return
         options = _load_filter_options(connection)
 
         st.sidebar.header("Filters")
