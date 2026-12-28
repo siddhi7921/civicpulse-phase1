@@ -10,7 +10,7 @@
 ## Five Required Deliverables
 
 - [x] **1. Source code** — Clean, PII-free repository pushed to `main` (`https://github.com/siddhi7921/civicpulse-phase1`). Confirm `data/raw/` is NOT committed and `pytest -v` passes.
-- [ ] **2. Live deployment URL** — Streamlit Community Cloud URL opens cleanly in an incognito browser and passes the full client walkthrough without errors or crashing on an empty database.
+- [x] **2. Live deployment URL** — [https://civicpulse-phase1.streamlit.app/](https://civicpulse-phase1.streamlit.app/) (Streamlit Community Cloud, with upload & built-in demo dataset fallback so it works cleanly with no local DB).
 - [ ] **3. Demo video (60–90s)** — Concise screen-recorded walkthrough demonstrating filters, all 5 canonical KPIs (Volume, Median Close Time, P90 Close Time, Open Backlog, SLA Share), ranked subdivision table, and trends.
 - [ ] **4. Feedback video** — Recorded client/reviewer feedback video uploaded to the portal.
 - [ ] **5. Report** — Finalized [`report/findings.md`](report/findings.md) populated via `scripts/generate_report_metrics.py` (with exported PDF/Markdown if required by portal).
