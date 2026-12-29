@@ -14,7 +14,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from civicpulse.measures import get_all_measures
+from civicpulse.measures import (
+    get_all_measures,
+    get_median_time_to_close,
+    get_open_backlog,
+    get_p90_time_to_close,
+    get_share_closed_within_allowed_time,
+    get_volume,
+)
 from civicpulse.warehouse import DEFAULT_DATABASE
 
 REPORT_PATH = ROOT / "report" / "findings.md"
