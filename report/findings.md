@@ -1,61 +1,177 @@
-# CivicPulse Phase 1 — Management Findings Report
+# CivicPulse Phase 1 - Management Findings Report
 
-**Client:** Vidarbha Urja Vitaran Limited (VUVL), Nagpur — Prakash Deshmukh  
-**Primary Client Question:** *"Are rural consumers waiting longer for restoration than the standard allows, in which subdivisions, and is the gap with urban consumers widening?"*  
-**Source of Truth for KPIs:** `src/civicpulse/measures.py` (re-exported via `measures.py`)  
-**Documentation Sources:** `docs/project_spec.md`, `docs/design.md`, `docs/measures.md`, `docs/brd_questions.md`, `docs/pii_and_rebuild_check.md`
-
----
+**Client:** Vidarbha Urja Vitaran Limited (VUVL)  
+**Project:** Service SLA Analytics  
+**Reporting period:** 1 November 2025 - 31 October 2026  
+**Database:** `data/warehouse/civicpulse.duckdb`  
+**Status:** Draft - SLA classification and validation pending
 
 ## 1. Executive Summary
 
-- **Reporting Scope:** 12 monthly CSVs (`2025_11` to `2026_10`, ~36,518 raw rows) ingested into a PII-free DuckDB warehouse (`data/warehouse/civicpulse.duckdb`).
-- **Zero-PII Compliance:** `CONSUMER_NAME` and `CONTACT` are stripped during ingestion before Parquet staging or DuckDB loading.
-- **SLA Standards (`NO SUPPLY`):** **4.00 hours** for `URBAN` subdivisions and **24.00 hours** for `RURAL` subdivisions (`MIXED`/unclassified excluded from SLA share).
-- **Planned Shutdown Exclusion:** Dockets flagged `is_planned_shutdown = TRUE` are excluded from both the numerator and denominator of SLA Share.
+The available warehouse data cannot yet confirm whether rural consumers are waiting longer than the applicable restoration standard, identify the affected subdivisions, or determine whether the rural-urban performance gap is widening.
 
----
+This limitation is due to incomplete urban/rural classifications, missing category-specific SLA targets, and the absence of validated planned-shutdown exclusions.
 
-## 2. Canonical KPI Summary (Auto-Filled)
+The warehouse currently records 27,208 dockets, with a median closure time of 12.92 hours and a P90 closure time of 147.03 hours. These are overall service performance figures and must not be interpreted as evidence of rural or urban SLA compliance.
 
-> Run `python scripts/generate_report_metrics.py` once the 12 monthly CSVs are loaded into `data/warehouse/civicpulse.duckdb` to replace the placeholders below.
+## 2. Client Reporting Formats
 
-<!-- METRICS_START -->
-| Measure | Function (`measures.py`) | Overall | Urban | Rural | Notes |
-| :--- | :--- | ---: | ---: | ---: | :--- |
-| **Volume** | `get_volume()` | `[TBD]` | `[TBD]` | `[TBD]` | All in-scope logged dockets |
-| **Median Close Time (hrs)** | `get_median_time_to_close()` | `[TBD]` | `[TBD]` | `[TBD]` | Closed dockets (`quantile_cont` 0.50) |
-| **P90 Close Time (hrs)** | `get_p90_time_to_close()` | `[TBD]` | `[TBD]` | `[TBD]` | Closed dockets (`quantile_cont` 0.90) |
-| **Open Backlog** | `get_open_backlog()` | `[TBD]` | `[TBD]` | `[TBD]` | `closed_at IS NULL` or `OPEN`/`PENDING` |
-| **SLA Share (%)** | `get_share_closed_within_allowed_time()` | `[TBD]` | `[TBD]` | `[TBD]` | 4h Urban / 24h Rural NO SUPPLY; planned shutdowns excluded |
-<!-- METRICS_END -->
+### 2.1 Weekly Docket Position (By Subdivision)
 
----
+The weekly report must follow the client's required field order:
 
-## 3. Urban vs. Rural Gap & Subdivision Breakdown
+| Week ending | Circle | Subdivision | Brought forward | Logged | Closed | Pending | Beyond standard | Remarks (major feeder faults) |
+|---|---|---|---|---|---|---|---|---|
+| Pending validated weekly data | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 
-| Subdivision | Area Type | Volume | Median Close (hrs) | P90 Close (hrs) | Open Backlog | SLA Share (%) |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `[Auto-filled by generate_report_metrics.py]` | `[URBAN/RURAL/MIXED]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` | `[TBD]` |
+Weekly figures will be populated after subdivision classifications and weekly docket data are validated.
 
----
+### 2.2 Monthly Standards of Performance (By Complaint Nature)
 
-## 4. Data Quality, Exclusions & Pending Client Clarifications
+The monthly report must follow the client's required field order:
 
-- **Out-of-Scope & Test Records:** Billing, new-connection, and `TEST` rows are quarantined in `rejects_dockets` with standardized reason codes (`EXCL_TEST_RECORD`, `EXCL_NON_SCOPE_CATEGORY`, `EXCL_DUPLICATE_CHANNEL`, etc.).
-- **Accounting Invariant:** `rows_read == rows_loaded + rows_set_aside` for every monthly file.
-- **Pending Confirmations (`docs/brd_questions.md`):**
-  1. Batch-closure timestamp handling (`CLOSED_AT` vs. shift-end cutoff).
-  2. Grouping behavior for no-supply dockets with blank `FEEDER`.
-  3. Exact closure percentage defining when a feeder event is restored.
-  4. Urban vs. rural classification for the 3 mixed subdivisions and agricultural (`AG`) consumers.
-  5. Normalization rule for the August 2026 (`2026_08`) timestamp/schema anomaly.
-  6. Ingestion of the client's planned shutdown schedule file.
+| Month | Nature of complaint | Received | Within standard | Late | Pending | Percentage within standard |
+|---|---|---|---|---|---|---|
+| Pending validated monthly data | Pending | Pending | Pending | Pending | Pending | Pending |
 
----
+Monthly figures will be populated after category-specific SLA targets and planned-shutdown exclusions are validated.
 
-## 5. Top 3 Recommendations (Draft)
+These tables represent the client's required reporting formats, not verified performance results. No figures have been invented.
 
-1. **`[To be finalized after metrics load]`** — Prioritize restoration capacity and preventive maintenance in the lowest-performing rural subdivisions by P90 Close Time and SLA Share.
-2. **`[To be finalized after metrics load]`** — Standardize `FEEDER` tagging and close-time recording at shift handoff to reduce unallocated/ambiguous outage events.
-3. **`[To be finalized after metrics load]`** — Confirm classification rules for the 3 mixed subdivisions and ingest the official planned-shutdown schedule prior to Phase 2 reporting.
+## 3. Dataset Overview
+
+- Source: VUVL monthly docket CSV files.
+- Reporting period: November 2025 to October 2026.
+- Reporting date: Docket LOGGED_AT date.
+- Warehouse fact table: `fact_dockets`.
+- Docket volume: 27,208.
+
+## 4. Key Service Performance Findings
+
+### 4.1 Docket Volume
+
+The current warehouse contains 27,208 docket records.
+
+### 4.2 Median Closure Time
+
+The median closure time is 12.9167 hours (approximately 12.92 hours).
+
+Half of the closed dockets included in the calculation were resolved within approximately 12.92 hours.
+
+### 4.3 90th Percentile Closure Time
+
+The P90 closure time is 147.032 hours (approximately 147.03 hours).
+
+Approximately 90% of the closed dockets included in the calculation were resolved within this duration.
+
+These figures describe overall closure times; they do not establish SLA compliance.
+
+## 5. Urban and Rural SLA Analysis
+
+The primary client question asks whether rural consumers wait longer than the applicable restoration standard, which subdivisions are affected, and whether the gap with urban consumers is widening.
+
+The current warehouse cannot reliably answer this question because:
+
+1. All 21 records in `dim_subdivision` currently have the area type MIXED.
+2. The warehouse contains 14 complaint categories. Only three NO SUPPLY variations have both urban and rural SLA targets populated; the remaining 11 categories have missing targets.
+3. All 27,208 fact-table records have NULL SLA target values and NULL SLA breach results. Therefore, actual SLA compliance cannot currently be calculated.
+4. The urban/rural mapping rules for mixed subdivisions and agricultural (AG) consumers are awaiting client clarification.
+5. All current fact-table records are marked as not being planned shutdowns, rather than being matched against an approved shutdown schedule.
+
+Therefore, urban-versus-rural SLA compliance, subdivision breach rankings, and changes in the urban-rural performance gap cannot yet be reported reliably.
+
+## 6. Key Findings and Data Limitations
+
+| Area | Finding |
+|---|---|
+| Docket volume | 27,208 |
+| Median closure time | 12.9167 hours |
+| P90 closure time | 147.032 hours |
+| Subdivision classification | All 21 dimension records are MIXED |
+| Complaint categories | 14 total; 3 have both urban and rural targets; 11 are missing targets |
+| Fact-table SLA targets | 0 of 27,208 dockets have populated targets |
+| Fact-table SLA results | 0 of 27,208 dockets have populated breach results |
+| Planned shutdown | All 27,208 fact-table records are FALSE |
+| Client clarifications | Urban/rural mapping and other rules remain pending |
+
+The subdivision dimension also contains multiple name variants, such as DHARAMPETH and Dharampeth. These should be reviewed against the approved subdivision master before final subdivision-level reporting.
+
+## 7. Recommendations
+
+1. **Complete SLA target integration:** Load all approved category-specific restoration targets from the supplied targets CSV and validate category mappings.
+
+2. **Confirm geographical classification:** Obtain the approved urban/rural mapping for mixed subdivisions and agricultural consumers before calculating comparative SLA performance.
+
+3. **Complete planned-shutdown integration:** Obtain and integrate the approved shutdown schedule so affected dockets are correctly excluded from SLA compliance calculations.
+
+## 8. Reproducible SQL Evidence
+
+### 8.1 Docket Volume, Median and P90 Closure Time
+
+```sql
+SELECT
+    COUNT(*) AS docket_volume,
+    QUANTILE_CONT(resolution_hours, 0.50)
+        FILTER (
+            WHERE closed_at IS NOT NULL
+              AND resolution_hours IS NOT NULL
+        ) AS median_close_time_hours,
+    QUANTILE_CONT(resolution_hours, 0.90)
+        FILTER (
+            WHERE closed_at IS NOT NULL
+              AND resolution_hours IS NOT NULL
+        ) AS p90_close_time_hours
+FROM fact_dockets
+WHERE CAST(logged_at AS DATE)
+    BETWEEN DATE '2025-11-01' AND DATE '2026-10-31';
+```
+
+### 8.2 Subdivision Area Classification
+
+```sql
+SELECT area_type, COUNT(*)
+FROM dim_subdivision
+GROUP BY area_type;
+```
+
+### 8.3 SLA Target Coverage
+
+```sql
+SELECT
+    COUNT(*) AS total_dockets,
+    COUNT(sla_target_hours) AS dockets_with_sla_target,
+    COUNT(is_sla_breach) AS dockets_with_sla_result
+FROM fact_dockets;
+```
+
+### 8.4 Category SLA Target Coverage
+
+```sql
+SELECT
+    COUNT(*) AS total_categories,
+    COUNT(*) FILTER (
+        WHERE urban_sla_hours IS NOT NULL
+          AND rural_sla_hours IS NOT NULL
+    ) AS categories_with_both_targets,
+    COUNT(*) FILTER (
+        WHERE urban_sla_hours IS NULL
+           OR rural_sla_hours IS NULL
+    ) AS categories_missing_targets
+FROM dim_category;
+```
+
+### 8.5 Planned Shutdown Flags
+
+```sql
+SELECT is_planned_shutdown, COUNT(*)
+FROM fact_dockets
+GROUP BY is_planned_shutdown;
+```
+
+## 9. Conclusion
+
+The current warehouse provides a useful baseline for overall service volume and closure-time analysis.
+
+However, the primary client question about rural restoration performance cannot yet be answered conclusively. Complete category targets, approved subdivision classifications, agricultural consumer rules, and planned-shutdown schedule integration are required before final SLA conclusions can be published.
+
+This report should be updated after these outstanding data and business-rule requirements are resolved.
