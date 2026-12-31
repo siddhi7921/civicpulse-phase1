@@ -8,15 +8,37 @@
 
 ## 1. Executive Summary
 
-This report examines VUVL service docket volume and closure times during the reporting period.
+The available warehouse data cannot yet confirm whether rural consumers are waiting longer than the applicable restoration standard, identify the affected subdivisions, or determine whether the rural-urban performance gap is widening.
 
-The current warehouse contains 27,208 valid in-scope dockets. The median closure time is 12.9167 hours, and the 90th percentile (P90) closure time is 147.032 hours.
+This limitation is due to incomplete urban/rural classifications, missing category-specific SLA targets, and the absence of validated planned-shutdown exclusions.
 
-However, the current warehouse does not yet support a reliable urban-versus-rural SLA comparison. Subdivision classifications are currently set to MIXED, most category-specific SLA targets are missing, and planned-shutdown flags have not been populated using an approved schedule.
+The warehouse currently records 27,208 dockets, with a median closure time of 12.92 hours and a P90 closure time of 147.03 hours. These are overall service performance figures and must not be interpreted as evidence of rural or urban SLA compliance.
 
-This report presents verified descriptive measures and identifies the outstanding requirements before final SLA conclusions can be made.
+## 2. Client Reporting Formats
 
-## 2. Dataset Overview
+### 2.1 Weekly Docket Position (By Subdivision)
+
+The weekly report must follow the client's required field order:
+
+| Week ending | Circle | Subdivision | Brought forward | Logged | Closed | Pending | Beyond standard | Remarks (major feeder faults) |
+|---|---|---|---|---|---|---|---|---|
+| Pending validated weekly data | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+
+Weekly figures will be populated after subdivision classifications and weekly docket data are validated.
+
+### 2.2 Monthly Standards of Performance (By Complaint Nature)
+
+The monthly report must follow the client's required field order:
+
+| Month | Nature of complaint | Received | Within standard | Late | Pending | Percentage within standard |
+|---|---|---|---|---|---|---|
+| Pending validated monthly data | Pending | Pending | Pending | Pending | Pending | Pending |
+
+Monthly figures will be populated after category-specific SLA targets and planned-shutdown exclusions are validated.
+
+These tables represent the client's required reporting formats, not verified performance results. No figures have been invented.
+
+## 3. Dataset Overview
 
 - Source: VUVL monthly docket CSV files.
 - Reporting period: November 2025 to October 2026.
@@ -24,19 +46,19 @@ This report presents verified descriptive measures and identifies the outstandin
 - Warehouse fact table: `fact_dockets`.
 - Docket volume: 27,208.
 
-## 3. Key Service Performance Findings
+## 4. Key Service Performance Findings
 
-### 3.1 Docket Volume
+### 4.1 Docket Volume
 
-The current warehouse contains 27,208 valid in-scope docket records.
+The current warehouse contains 27,208 docket records.
 
-### 3.2 Median Closure Time
+### 4.2 Median Closure Time
 
 The median closure time is 12.9167 hours (approximately 12.92 hours).
 
 Half of the closed dockets included in the calculation were resolved within approximately 12.92 hours.
 
-### 3.3 90th Percentile Closure Time
+### 4.3 90th Percentile Closure Time
 
 The P90 closure time is 147.032 hours (approximately 147.03 hours).
 
@@ -44,20 +66,21 @@ Approximately 90% of the closed dockets included in the calculation were resolve
 
 These figures describe overall closure times; they do not establish SLA compliance.
 
-## 4. Urban and Rural SLA Analysis
+## 5. Urban and Rural SLA Analysis
 
 The primary client question asks whether rural consumers wait longer than the applicable restoration standard, which subdivisions are affected, and whether the gap with urban consumers is widening.
 
 The current warehouse cannot reliably answer this question because:
 
 1. All 21 records in `dim_subdivision` currently have the area type MIXED.
-2. The supplied targets CSV contains six complaint categories, but only the three NO SUPPLY variations have populated SLA targets in `dim_category`.
-3. The urban/rural mapping rules for mixed subdivisions and agricultural (AG) consumers are awaiting client clarification.
-4. All current fact-table records are marked as not being planned shutdowns, rather than being matched against an approved shutdown schedule.
+2. The warehouse contains 14 complaint categories. Only three NO SUPPLY variations have both urban and rural SLA targets populated; the remaining 11 categories have missing targets.
+3. All 27,208 fact-table records have NULL SLA target values and NULL SLA breach results. Therefore, actual SLA compliance cannot currently be calculated.
+4. The urban/rural mapping rules for mixed subdivisions and agricultural (AG) consumers are awaiting client clarification.
+5. All current fact-table records are marked as not being planned shutdowns, rather than being matched against an approved shutdown schedule.
 
 Therefore, urban-versus-rural SLA compliance, subdivision breach rankings, and changes in the urban-rural performance gap cannot yet be reported reliably.
 
-## 5. Key Findings and Data Limitations
+## 6. Key Findings and Data Limitations
 
 | Area | Finding |
 |---|---|
@@ -65,13 +88,15 @@ Therefore, urban-versus-rural SLA compliance, subdivision breach rankings, and c
 | Median closure time | 12.9167 hours |
 | P90 closure time | 147.032 hours |
 | Subdivision classification | All 21 dimension records are MIXED |
-| Category SLA targets | Only NO SUPPLY variations have populated targets |
-| Planned shutdown | All current fact-table records are FALSE |
+| Complaint categories | 14 total; 3 have both urban and rural targets; 11 are missing targets |
+| Fact-table SLA targets | 0 of 27,208 dockets have populated targets |
+| Fact-table SLA results | 0 of 27,208 dockets have populated breach results |
+| Planned shutdown | All 27,208 fact-table records are FALSE |
 | Client clarifications | Urban/rural mapping and other rules remain pending |
 
 The subdivision dimension also contains multiple name variants, such as DHARAMPETH and Dharampeth. These should be reviewed against the approved subdivision master before final subdivision-level reporting.
 
-## 6. Recommendations
+## 7. Recommendations
 
 1. **Complete SLA target integration:** Load all approved category-specific restoration targets from the supplied targets CSV and validate category mappings.
 
@@ -79,9 +104,9 @@ The subdivision dimension also contains multiple name variants, such as DHARAMPE
 
 3. **Complete planned-shutdown integration:** Obtain and integrate the approved shutdown schedule so affected dockets are correctly excluded from SLA compliance calculations.
 
-## 7. Reproducible SQL Evidence
+## 8. Reproducible SQL Evidence
 
-### 7.1 Docket Volume, Median and P90 Closure Time
+### 8.1 Docket Volume, Median and P90 Closure Time
 
 ```sql
 SELECT
@@ -101,7 +126,7 @@ WHERE CAST(logged_at AS DATE)
     BETWEEN DATE '2025-11-01' AND DATE '2026-10-31';
 ```
 
-### 7.2 Subdivision Area Classification
+### 8.2 Subdivision Area Classification
 
 ```sql
 SELECT area_type, COUNT(*)
@@ -109,7 +134,7 @@ FROM dim_subdivision
 GROUP BY area_type;
 ```
 
-### 7.3 SLA Target Coverage
+### 8.3 SLA Target Coverage
 
 ```sql
 SELECT
@@ -119,7 +144,23 @@ SELECT
 FROM fact_dockets;
 ```
 
-### 7.4 Planned Shutdown Flags
+### 8.4 Category SLA Target Coverage
+
+```sql
+SELECT
+    COUNT(*) AS total_categories,
+    COUNT(*) FILTER (
+        WHERE urban_sla_hours IS NOT NULL
+          AND rural_sla_hours IS NOT NULL
+    ) AS categories_with_both_targets,
+    COUNT(*) FILTER (
+        WHERE urban_sla_hours IS NULL
+           OR rural_sla_hours IS NULL
+    ) AS categories_missing_targets
+FROM dim_category;
+```
+
+### 8.5 Planned Shutdown Flags
 
 ```sql
 SELECT is_planned_shutdown, COUNT(*)
@@ -127,7 +168,7 @@ FROM fact_dockets
 GROUP BY is_planned_shutdown;
 ```
 
-## 8. Conclusion
+## 9. Conclusion
 
 The current warehouse provides a useful baseline for overall service volume and closure-time analysis.
 
